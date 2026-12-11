@@ -1,0 +1,12 @@
+{
+  "data": {
+    "account": {
+      "id": "000000000000000000000a01",
+      "name": "Example Brand",
+      "organizations": [
+        { "id": "000000000000000000000b01", "name": "Example Organization", "channelCount": 2 }
+      ]
+    }
+  }
+}
+

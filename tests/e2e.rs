@@ -1,0 +1,598 @@
+//! The binary end to end against the stub Buffer in `tests/support`: login,
+//! channels, uploads, posts and their errors. Nothing reaches Buffer or the
+//! keychain: `BFR_KEYCHAIN_SERVICE` keeps the vault's key in a test file and
+//! `BFR_TEST_ROOT` points the API and the upload service at the stub.
+
+mod support;
+mod support_bin;
+
+use assert_cmd::Command;
+use serde_json::Value;
+use support::{Stub, ASSET, INSTAGRAM, KEY, ORG, POST, TIKTOK};
+
+fn tmp() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "bfr-e2e-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A config directory and a stub, with the key stored through `auth login`.
+struct World {
+    dir: std::path::PathBuf,
+    stub: Stub,
+}
+
+impl World {
+    fn new() -> World {
+        let w = World::empty();
+        w.bfr()
+            .args(["auth", "login", "--stdin", "--json"])
+            .write_stdin(format!("{KEY}\n"))
+            .assert()
+            .success();
+        w
+    }
+
+    fn empty() -> World {
+        World {
+            dir: tmp(),
+            stub: Stub::start(),
+        }
+    }
+
+    fn bfr(&self) -> Command {
+        let mut cmd = support_bin::command();
+        cmd.env("BFR_KEYCHAIN_SERVICE", "piekstra.bfr.hermetic-tests")
+            .env("XDG_CONFIG_HOME", &self.dir)
+            .env("BFR_TEST_ROOT", &self.stub.root)
+            .env_remove("BFR_API_KEY")
+            .env_remove("BFR_ORG")
+            .env_remove("BFR_CONFIG")
+            .env_remove("NO_COLOR");
+        cmd
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self
+            .bfr()
+            .args(args)
+            .arg("--json")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&out).expect("one JSON document")
+    }
+
+    fn fails(&self, args: &[&str], code: i32) -> Value {
+        let out = self
+            .bfr()
+            .args(args)
+            .arg("--json")
+            .assert()
+            .code(code)
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&out).expect("one JSON error document")
+    }
+
+    /// A small file standing in for a video, and a caption file.
+    fn media(&self) -> (String, String) {
+        let video = self.dir.join("aurora.mp4");
+        std::fs::write(&video, b"not really a video").unwrap();
+        let caption = self.dir.join("caption.txt");
+        std::fs::write(&caption, "Pixel snow over a tiny village #pixelart\n").unwrap();
+        (video.display().to_string(), caption.display().to_string())
+    }
+}
+
+#[test]
+fn login_checks_the_key_and_picks_the_one_organization() {
+    let w = World::empty();
+    let v: Value = serde_json::from_slice(
+        &w.bfr()
+            .args(["auth", "login", "--stdin", "--json"])
+            .write_stdin(format!("  {KEY}  \n"))
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(v["schema"], "auth-login/v1");
+    assert_eq!(v["verified"], true);
+    assert_eq!(v["organization"], ORG);
+    let r = &w.stub.ops("Account")[0];
+    assert_eq!(r.header("Authorization"), Some("Bearer synthetic-key"));
+    assert!(
+        !r.json()["query"].as_str().unwrap().contains("email"),
+        "the account's email is not asked for"
+    );
+
+    let status = w.json(&["auth", "status", "--check"]);
+    assert_eq!(status["authenticated"], true);
+    assert_eq!(status["session_valid"], true);
+    assert_eq!(status["account"], ORG);
+    assert_eq!(status["key_source"], "keychain");
+}
+
+#[test]
+fn a_refused_key_is_never_stored() {
+    let w = World::empty();
+    let e: Value = serde_json::from_slice(
+        &w.bfr()
+            .args(["auth", "login", "--stdin", "--json"])
+            .write_stdin("wrong-key\n")
+            .assert()
+            .code(3)
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(e["error"]["reason"], "credential_refused");
+    let status = w.json(&["auth", "status"]);
+    assert_eq!(status["authenticated"], false);
+    w.fails(&["channels", "list"], 3);
+}
+
+#[test]
+fn two_organizations_leave_the_choice_to_the_owner() {
+    let w = World::empty();
+    w.stub.set(|s| s.two_orgs = true);
+    let v: Value = serde_json::from_slice(
+        &w.bfr()
+            .args(["auth", "login", "--stdin", "--json"])
+            .write_stdin(KEY)
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert!(v["organization"].is_null());
+    assert_eq!(v["organizations"].as_array().unwrap().len(), 2);
+    let e = w.fails(&["channels", "list"], 2);
+    assert!(e["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("no Buffer organization"));
+    let list = w.json(&["channels", "list", "--org", ORG]);
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn channels_say_how_each_publishes() {
+    let w = World::new();
+    let list = w.json(&["channels", "list"]);
+    assert_eq!(list["schema"], "channel-list/v1");
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items[0]["id"], TIKTOK);
+    assert_eq!(items[0]["publishing"], "automatic_or_notification");
+    assert_eq!(items[0]["default_to_reminders"], false);
+    assert_eq!(items[1]["publishing"], "notification_only");
+
+    let one = w.json(&["channels", "get", "tiktok"]);
+    assert_eq!(one["schema"], "channel/v1");
+    assert_eq!(one["id"], TIKTOK);
+    let by_id = w.json(&["channels", "get", TIKTOK]);
+    assert_eq!(by_id["service"], "tiktok");
+    let e = w.fails(&["channels", "get", "youtube"], 4);
+    assert!(e["error"]["message"].as_str().unwrap().contains("youtube"));
+    w.fails(&["channels", "get", "000000000000000000000c99"], 4);
+}
+
+#[test]
+fn a_post_is_uploaded_and_scheduled_for_buffer_to_publish() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    let v = w.json(&[
+        "posts",
+        "create",
+        "--channel",
+        "tiktok",
+        "--video",
+        &video,
+        "--caption-file",
+        &caption,
+        "--at",
+        "2036-12-24T13:00:00-05:00",
+        "--force",
+    ]);
+    assert_eq!(v["schema"], "post-create/v1");
+    assert_eq!(v["id"], POST);
+    assert_eq!(v["status"], "scheduled");
+    assert_eq!(v["scheduled_at"], "2036-12-24T18:00:00.000Z");
+    assert_eq!(v["scheduling_type"], "automatic");
+    assert_eq!(v["asset_id"], ASSET);
+    assert_eq!(v["video_sha256"].as_str().unwrap().len(), 64);
+
+    let up = &w.stub.uploads()[0];
+    assert_eq!(up.method, "POST");
+    assert_eq!(up.header("Tus-Resumable"), Some("1.0.0"));
+    assert_eq!(up.header("Upload-Length"), Some("18"));
+    assert_eq!(
+        up.header("Upload-Metadata"),
+        Some("filename YXVyb3JhLm1wNA==,organizationId MDAwMDAwMDAwMDAwMDAwMDAwMDAwYjAx")
+    );
+    let create = &w.stub.ops("CreatePost")[0];
+    let input = &create.variables()["input"];
+    assert_eq!(input["mode"], "customScheduled");
+    assert_eq!(input["dueAt"], "2036-12-24T18:00:00.000Z");
+    assert_eq!(input["schedulingType"], "automatic");
+    assert_eq!(input["text"], "Pixel snow over a tiny village #pixelart");
+
+    // The same file to the same channel again is refused, by its contents.
+    let e = w.fails(
+        &[
+            "posts",
+            "create",
+            "--channel",
+            TIKTOK,
+            "--video",
+            &video,
+            "--caption-file",
+            &caption,
+            "--force",
+        ],
+        2,
+    );
+    assert!(e["error"]["message"].as_str().unwrap().contains(POST));
+    assert_eq!(w.stub.uploads().len(), 1, "nothing was uploaded again");
+
+    // ...and it is found by the file.
+    let got = w.json(&["posts", "get", "--video", &video]);
+    assert_eq!(got["id"], POST);
+    assert_eq!(got["status"], "sent");
+    assert_eq!(
+        got["url"],
+        "https://www.tiktok.com/@examplebrand/video/7000000000000000001"
+    );
+
+    // --again sends it anyway, to the queue this time.
+    let again = w.json(&[
+        "posts",
+        "create",
+        "--channel",
+        TIKTOK,
+        "--video",
+        &video,
+        "--caption-file",
+        &caption,
+        "--again",
+        "--force",
+    ]);
+    assert_eq!(again["share_mode"], "addToQueue");
+    let input = &w.stub.ops("CreatePost")[1].variables()["input"];
+    assert_eq!(input["mode"], "addToQueue");
+    assert!(input.get("dueAt").is_none());
+}
+
+#[test]
+fn a_mutation_needs_force_before_anything_is_read() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    let before = w.stub.requests().len();
+    w.fails(
+        &[
+            "posts",
+            "create",
+            "--channel",
+            "tiktok",
+            "--video",
+            &video,
+            "--caption-file",
+            &caption,
+        ],
+        6,
+    );
+    w.fails(&["posts", "delete", POST], 6);
+    w.fails(
+        &[
+            "api",
+            "--query",
+            "mutation D { deletePost(input: {id: \"x\"}) { __typename } }",
+        ],
+        6,
+    );
+    assert_eq!(w.stub.requests().len(), before, "no request went out");
+}
+
+#[test]
+fn a_dry_run_checks_the_channel_and_sends_nothing() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    let v = w.json(&[
+        "posts",
+        "create",
+        "--channel",
+        "tiktok",
+        "--video",
+        &video,
+        "--caption-file",
+        &caption,
+        "--dry-run",
+    ]);
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(v["channel_id"], TIKTOK);
+    assert_eq!(v["share_mode"], "addToQueue");
+    assert!(w.stub.uploads().is_empty());
+    assert!(w.stub.ops("CreatePost").is_empty());
+}
+
+#[test]
+fn a_notification_only_or_paused_channel_is_refused_before_uploading() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    let e = w.fails(
+        &[
+            "posts",
+            "create",
+            "--channel",
+            INSTAGRAM,
+            "--video",
+            &video,
+            "--caption-file",
+            &caption,
+            "--force",
+        ],
+        2,
+    );
+    assert!(e["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("notification"));
+    w.stub.set(|s| s.paused = true);
+    let e = w.fails(
+        &[
+            "posts",
+            "create",
+            "--channel",
+            TIKTOK,
+            "--video",
+            &video,
+            "--caption-file",
+            &caption,
+            "--force",
+        ],
+        2,
+    );
+    assert!(e["error"]["message"].as_str().unwrap().contains("paused"));
+    assert!(w.stub.uploads().is_empty());
+}
+
+#[test]
+fn buffer_refusing_the_post_is_exit_2_and_a_full_queue_names_itself() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    let args = [
+        "posts",
+        "create",
+        "--channel",
+        TIKTOK,
+        "--video",
+        &video,
+        "--caption-file",
+        &caption,
+        "--force",
+    ];
+    w.stub.set(|s| s.create = "invalid".into());
+    let e = w.fails(&args, 2);
+    assert!(e["error"]["message"].as_str().unwrap().contains("2200"));
+    // A refused post leaves no history, so it can be sent again.
+    w.stub.set(|s| s.create = "limit".into());
+    let e = w.fails(&args, 5);
+    assert_eq!(e["error"]["reason"], "limit_reached");
+}
+
+#[test]
+fn a_create_buffer_never_confirmed_is_not_retried_and_is_found_later() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    w.stub.set(|s| s.create = "502".into());
+    let e = w.fails(
+        &[
+            "posts",
+            "create",
+            "--channel",
+            TIKTOK,
+            "--video",
+            &video,
+            "--caption-file",
+            &caption,
+            "--force",
+        ],
+        5,
+    );
+    assert_eq!(e["error"]["reason"], "outcome_unknown");
+    assert_eq!(
+        w.stub.ops("CreatePost").len(),
+        1,
+        "a mutation is not retried"
+    );
+    // Sending again is refused until it is looked for.
+    let e = w.fails(
+        &[
+            "posts",
+            "create",
+            "--channel",
+            TIKTOK,
+            "--video",
+            &video,
+            "--caption-file",
+            &caption,
+            "--force",
+        ],
+        2,
+    );
+    assert!(e["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("never confirmed"));
+    // The stub's posts page holds a post carrying the uploaded asset.
+    let found = w.json(&["posts", "get", "--video", &video]);
+    assert_eq!(found["id"], POST);
+    assert_eq!(found["asset_ids"][0], ASSET);
+}
+
+#[test]
+fn posts_list_shows_status_links_and_errors() {
+    let w = World::new();
+    let v = w.json(&["posts", "list", "--channel", "tiktok", "--limit", "2"]);
+    assert_eq!(v["schema"], "post-list/v1");
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items[0]["status"], "sent");
+    assert!(items[0]["url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://www.tiktok.com/"));
+    assert_eq!(items[1]["status"], "error");
+    assert!(items[1]["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("3 seconds"));
+    assert_eq!(v["next_cursor"], "Y3Vyc29yOjI=");
+    let q = &w.stub.ops("Posts")[0].variables();
+    assert_eq!(q["first"], 2);
+    assert_eq!(q["filter"]["channelIds"][0], TIKTOK);
+    assert_eq!(
+        q["filter"]["status"],
+        serde_json::json!(["scheduled", "sending", "sent", "error"])
+    );
+    w.json(&[
+        "posts",
+        "list",
+        "--channel",
+        TIKTOK,
+        "--status",
+        "sent,error",
+    ]);
+    assert_eq!(
+        w.stub.ops("Posts")[1].variables()["filter"]["status"],
+        serde_json::json!(["sent", "error"])
+    );
+    w.fails(
+        &["posts", "list", "--channel", TIKTOK, "--status", "posted"],
+        2,
+    );
+    w.fails(&["posts", "list", "--channel", TIKTOK, "--limit", "0"], 2);
+}
+
+#[test]
+fn posts_get_and_delete() {
+    let w = World::new();
+    let v = w.json(&["posts", "get", POST]);
+    assert_eq!(v["schema"], "post/v1");
+    assert_eq!(v["sent_at"], "2026-12-24T18:00:04.000Z");
+    w.fails(&["posts", "get", "000000000000000000000d99"], 4);
+    let d = w.json(&["posts", "delete", POST, "--force"]);
+    assert_eq!(d["deleted"], true);
+    w.fails(&["posts", "get", "--video", "/nonexistent/clip.mp4"], 2);
+}
+
+#[test]
+fn rate_limits_are_named_and_reported() {
+    let w = World::new();
+    let l = w.json(&["limits"]);
+    assert_eq!(l["schema"], "rate-limits/v1");
+    assert_eq!(l["windows"][0]["window"], "15m");
+    assert_eq!(l["windows"][0]["remaining"], 148);
+    assert_eq!(l["windows"][0]["quota"], 150);
+
+    // A brief 429 is waited out.
+    w.stub.set(|s| s.throttle_once = true);
+    w.json(&["channels", "list"]);
+
+    // A long one is reported, named, with its wait.
+    w.stub.set(|s| s.rate_limited = true);
+    let e = w.fails(&["channels", "list"], 5);
+    assert_eq!(e["error"]["reason"], "rate_limited");
+    assert!(e["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("15-minute"));
+    assert!(e["error"]["remedy"].as_str().unwrap().contains("753s"));
+}
+
+#[test]
+fn media_upload_prints_the_asset_id() {
+    let w = World::new();
+    let (video, _) = w.media();
+    let v = w.json(&["media", "upload", &video]);
+    assert_eq!(v["schema"], "asset/v1");
+    assert_eq!(v["id"], ASSET);
+    assert_eq!(v["status"], "ready");
+    assert_eq!(v["video"]["duration_ms"], 15000);
+    let out = w.bfr().args(["media", "upload", &video]).assert().success();
+    assert_eq!(
+        String::from_utf8_lossy(&out.get_output().stdout).trim(),
+        ASSET
+    );
+    let got = w.json(&["media", "get", ASSET]);
+    assert_eq!(got["items"][0]["status"], "ready");
+}
+
+#[test]
+fn a_video_over_100_mb_goes_in_parts() {
+    let w = World::new();
+    let video = w.dir.join("long.mp4");
+    let f = std::fs::File::create(&video).unwrap();
+    // Sparse: 100 MB and one byte, without writing them.
+    f.set_len(100 * 1024 * 1024 + 1).unwrap();
+    drop(f);
+    let v = w.json(&["media", "upload", &video.display().to_string()]);
+    assert_eq!(v["id"], ASSET);
+    let ups = w.stub.uploads();
+    assert_eq!(ups[0].method, "POST");
+    assert_eq!(ups[0].header("Upload-Length"), Some("104857601"));
+    let patches: Vec<_> = ups.iter().filter(|r| r.method == "PATCH").collect();
+    assert_eq!(patches.len(), 3);
+    assert_eq!(patches[1].header("Upload-Offset"), Some("50331648"));
+    assert_eq!(
+        patches[0].header("Authorization"),
+        Some("Bearer synthetic-key")
+    );
+}
+
+#[test]
+fn api_passes_graphql_through() {
+    let w = World::new();
+    let v = w.json(&["api", "--query", "query Account { account { id } }"]);
+    assert_eq!(v["data"]["account"]["id"], "000000000000000000000a01");
+    let e = w.fails(&["api", "--query", "query Nope { nope }"], 5);
+    assert!(e["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("GRAPHQL_VALIDATION_FAILED"));
+    w.fails(&["api", "--query", "{ x }", "--variables", "[1]"], 2);
+}
+
+#[test]
+fn the_key_from_the_environment_wins_and_is_never_stored() {
+    let w = World::empty();
+    let v: Value = serde_json::from_slice(
+        &w.bfr()
+            .env("BFR_API_KEY", KEY)
+            .args(["auth", "status", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(v["key_source"], "env");
+    assert_eq!(v["credential_in_keychain"], false);
+    w.bfr()
+        .env("BFR_API_KEY", KEY)
+        .args(["channels", "list", "--json"])
+        .assert()
+        .success();
+}

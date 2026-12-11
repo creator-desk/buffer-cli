@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+Cargo.lock.orig
+.DS_Store
+.twapp-*.json
+/.research
+
+# Never commit a real Buffer answer: no captures or HAR files.
+# Fixtures are invented (tests/fixtures/README.md).
+/captures
+*.har
+*.raw.json

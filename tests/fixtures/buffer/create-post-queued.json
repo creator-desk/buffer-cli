@@ -1,0 +1,31 @@
+{
+  "data": {
+    "createPost": {
+      "__typename": "PostActionSuccess",
+      "post": {
+        "id": "000000000000000000000d01",
+        "status": "scheduled",
+        "text": "Pixel snow over a tiny village #pixelart",
+        "channelId": "000000000000000000000c01",
+        "channelService": "tiktok",
+        "schedulingType": "automatic",
+        "shareMode": "addToQueue",
+        "dueAt": "2026-12-12T14:30:00.000Z",
+        "sentAt": null,
+        "createdAt": "2026-12-11T15:00:00.000Z",
+        "externalLink": null,
+        "notificationStatus": null,
+        "isCustomScheduled": false,
+        "error": null,
+        "assets": [
+          {
+            "__typename": "VideoAsset",
+            "id": "000000000000000000000e01",
+            "mimeType": "video/mp4",
+            "source": "https://buffer-media-uploads.s3.amazonaws.com/000000000000000000000b01/000000000000000000000e01"
+          }
+        ]
+      }
+    }
+  }
+}

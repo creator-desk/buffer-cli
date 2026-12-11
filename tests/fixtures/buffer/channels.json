@@ -1,0 +1,44 @@
+{
+  "data": {
+    "channels": [
+      {
+        "id": "000000000000000000000c01",
+        "name": "examplebrand",
+        "displayName": "Example Brand",
+        "service": "tiktok",
+        "type": "account",
+        "descriptor": "TikTok Account",
+        "organizationId": "000000000000000000000b01",
+        "isDisconnected": false,
+        "isLocked": false,
+        "isQueuePaused": false,
+        "hasActiveMemberDevice": false,
+        "externalLink": "https://www.tiktok.com/@examplebrand",
+        "timezone": "America/New_York",
+        "metadata": {
+          "__typename": "TiktokMetadata",
+          "defaultToReminders": false
+        }
+      },
+      {
+        "id": "000000000000000000000c02",
+        "name": "examplebrand",
+        "displayName": "Example Brand",
+        "service": "instagram",
+        "type": "profile",
+        "descriptor": "Instagram Profile",
+        "organizationId": "000000000000000000000b01",
+        "isDisconnected": false,
+        "isLocked": false,
+        "isQueuePaused": false,
+        "hasActiveMemberDevice": true,
+        "externalLink": "https://www.instagram.com/examplebrand",
+        "timezone": "America/New_York",
+        "metadata": {
+          "__typename": "InstagramMetadata",
+          "defaultToReminders": true
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "000000000000000000000e01",
+  "type": "video",
+  "mimeType": "video/mp4",
+  "size": 18,
+  "status": "ready",
+  "source": "https://buffer-media-uploads.s3.amazonaws.com/000000000000000000000b01/000000000000000000000e01",
+  "thumbnail": "https://buffer-media-uploads.s3.amazonaws.com/000000000000000000000b01/000000000000000000000e01-thumb",
+  "video": {
+    "width": 1080,
+    "height": 1920,
+    "durationMs": 15000,
+    "frameRate": 30,
+    "audioCodec": "aac",
+    "videoCodec": "h264"
+  }
+}

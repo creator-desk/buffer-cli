@@ -1,0 +1,17 @@
+{
+  "data": {
+    "assets": {
+      "edges": [
+        {
+          "node": {
+            "__typename": "VideoAsset",
+            "id": "000000000000000000000e01",
+            "status": "ready",
+            "type": "video",
+            "mimeType": "video/mp4"
+          }
+        }
+      ]
+    }
+  }
+}

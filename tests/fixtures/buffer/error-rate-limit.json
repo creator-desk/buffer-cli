@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "message": "Too many requests from this client. Please try again later.",
+      "extensions": {
+        "code": "RATE_LIMIT_EXCEEDED",
+        "window": "15m"
+      }
+    }
+  ]
+}

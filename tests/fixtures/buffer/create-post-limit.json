@@ -1,0 +1,8 @@
+{
+  "data": {
+    "createPost": {
+      "__typename": "LimitReachedError",
+      "message": "You have reached the limit of 10 scheduled posts for this channel."
+    }
+  }
+}

@@ -7,6 +7,7 @@
 //! moves under that profile the first time its settings are written.
 
 use pk_cli_config::profile::{ProfileName, Profiles};
+use pk_cli_config::ConfigStore;
 use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +62,33 @@ impl Config {
     }
 }
 
+/// The copy of the config kept before the first write that drops its
+/// top-level (pre-profiles) organization: `config.json.pre-profiles`.
+pub const PRE_PROFILES_SUFFIX: &str = "pre-profiles";
+
+/// Save `cfg`. When this write drops the top-level organization bfr kept
+/// before profiles (it moves under the adopted profile, or goes with it),
+/// the file as it was is copied to `config.json.pre-profiles` first, once:
+/// bfr 0.1 reads only that key, so the copy is how to go back to it.
+pub fn save(store: &ConfigStore, cfg: &Config) -> Result<(), CliError> {
+    let path = store.path()?;
+    if cfg.organization.is_none() && path.exists() {
+        let on_disk: Config = store.load()?;
+        if on_disk.organization.is_some() {
+            let mut name = path.as_os_str().to_owned();
+            name.push(format!(".{PRE_PROFILES_SUFFIX}"));
+            let copy = std::path::PathBuf::from(name);
+            if !copy.exists() {
+                // `copy` keeps the file's owner-only mode.
+                std::fs::copy(&path, &copy).map_err(|e| {
+                    CliError::Other(format!("keeping a copy at {}: {e}", copy.display()))
+                })?;
+            }
+        }
+    }
+    store.save(cfg)
+}
+
 impl Settings {
     /// `config set <key> <value>`, checked before it is saved.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), CliError> {
@@ -106,6 +134,47 @@ pub fn check_id(value: &str, what: &str) -> Result<String, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_write_that_moves_the_organization_keeps_a_copy_once() {
+        let dir = std::env::temp_dir().join(format!("bfr-config-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let copy = dir.join("config.json.pre-profiles");
+        let store = ConfigStore::new("bfr").with_override(Some(path.clone()));
+        let before = r#"{"organization": "000000000000000000000b01"}"#;
+        std::fs::write(&path, before).unwrap();
+
+        // A write that keeps the top-level organization makes no copy.
+        let mut cfg: Config = store.load().unwrap();
+        cfg.profiles
+            .adopt_legacy(ProfileName::parse("work").unwrap(), "api-key")
+            .unwrap();
+        save(&store, &cfg).unwrap();
+        assert!(!copy.exists());
+
+        // The one that moves it keeps the file as 0.1 wrote it.
+        let mut s = cfg.settings(&ProfileName::parse("work").unwrap()).unwrap();
+        s.organization = Some("000000000000000000000b02".into());
+        cfg.set_settings(&ProfileName::parse("work").unwrap(), &s)
+            .unwrap();
+        save(&store, &cfg).unwrap();
+        let kept: Config = serde_json::from_str(&std::fs::read_to_string(&copy).unwrap()).unwrap();
+        assert_eq!(
+            kept.organization.as_deref(),
+            Some("000000000000000000000b01")
+        );
+
+        // Never replaced afterwards.
+        std::fs::write(&path, before).unwrap();
+        save(&store, &Config::default()).unwrap();
+        let kept: Config = serde_json::from_str(&std::fs::read_to_string(&copy).unwrap()).unwrap();
+        // The first copy (taken after `adopt`) still has the profile; a new
+        // copy of `before` would not.
+        assert!(kept.profiles.contains(&ProfileName::parse("work").unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn name(s: &str) -> ProfileName {
         ProfileName::parse(s).unwrap()

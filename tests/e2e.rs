@@ -669,6 +669,70 @@ fn each_profile_has_its_own_key_organization_and_history() {
 }
 
 #[test]
+fn the_adopted_profile_keeps_the_earlier_history_for_its_duplicate_guard() {
+    // What bfr 0.1 left: the key in the vault entry `api-key`, the
+    // organization at the top level, and history.json with a sent video.
+    let w = World {
+        dir: tmp(),
+        stub: Stub::start(),
+    };
+    let (video, caption) = w.media();
+    let bfr_dir = w.dir.join("bfr");
+    bfr::store::Store::test_at(bfr_dir.join("vault"))
+        .set_key("api-key", &pk_cli_secrets::Secret::new(KEY))
+        .unwrap();
+    std::fs::write(
+        bfr_dir.join("config.json"),
+        format!(r#"{{"organization": "{ORG}"}}"#),
+    )
+    .unwrap();
+    let sha = bfr::history::file_sha256(std::path::Path::new(&video)).unwrap();
+    std::fs::write(
+        bfr_dir.join("history.json"),
+        serde_json::to_string(&serde_json::json!([{
+            "video": "aurora.mp4",
+            "sha256": sha,
+            "channel_id": TIKTOK,
+            "asset_id": ASSET,
+            "post_id": POST,
+            "created_at": "2026-12-10T15:00:00Z",
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    w.bare()
+        .args(["profiles", "adopt", "work"])
+        .assert()
+        .success();
+
+    // The same video to the same channel is refused, from history.json.
+    let e = w.fails(
+        &[
+            "posts",
+            "create",
+            "--channel",
+            "tiktok",
+            "--video",
+            &video,
+            "--caption-file",
+            &caption,
+            "--force",
+        ],
+        2,
+    );
+    assert!(
+        e["error"]["message"].as_str().unwrap().contains(POST),
+        "{e}"
+    );
+    assert!(w.stub.uploads().is_empty(), "nothing was uploaded");
+    assert!(w.stub.ops("CreatePost").is_empty());
+    // ...and the post is found by its file.
+    let got = w.json(&["posts", "get", "--video", &video]);
+    assert_eq!(got["id"], POST);
+    assert!(!bfr_dir.join("history-work.json").exists());
+}
+
+#[test]
 fn the_key_is_never_taken_from_the_environment() {
     let w = World::empty();
     let out = w

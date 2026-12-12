@@ -140,7 +140,30 @@ impl Ctx {
     }
 
     pub fn save_config(&self, cfg: &Config) -> Result<(), CliError> {
-        self.store_cfg.save(cfg)
+        crate::config::save(&self.store_cfg, cfg)
+    }
+
+    /// Change this profile's settings on the config as it is now: loaded
+    /// again at the moment of writing, so a profile added, renamed or
+    /// adopted by another run meanwhile (say, while this one waited on
+    /// Buffer) is kept, and only this profile's settings change. Returns
+    /// the settings written.
+    pub fn update_settings(
+        &self,
+        change: impl FnOnce(&mut Settings) -> Result<(), CliError>,
+    ) -> Result<Settings, CliError> {
+        let name = self.profile()?;
+        let mut cfg = self.config()?;
+        if !cfg.profiles.contains(name) {
+            return Err(CliError::Usage(format!(
+                "profile `{name}` was removed or renamed while this command ran"
+            )));
+        }
+        let mut settings = cfg.settings(name)?;
+        change(&mut settings)?;
+        cfg.set_settings(name, &settings)?;
+        self.save_config(&cfg)?;
+        Ok(settings)
     }
 
     /// The vault. Opening it reads no keychain item.
@@ -184,8 +207,7 @@ impl Ctx {
         &self,
         client: &Client<'_, T>,
     ) -> Result<String, CliError> {
-        let mut cfg = self.config()?;
-        if let Some(o) = self.chosen_org(&cfg)? {
+        if let Some(o) = self.chosen_org(&self.config()?)? {
             return Ok(o);
         }
         let account = buffer::account(client)?;
@@ -193,10 +215,10 @@ impl Ctx {
         match orgs.as_slice() {
             [one] => {
                 let id = one["id"].as_str().unwrap_or_default().to_string();
-                let mut settings = self.settings(&cfg)?;
-                settings.organization = Some(id.clone());
-                cfg.set_settings(self.profile()?, &settings)?;
-                self.save_config(&cfg)?;
+                self.update_settings(|s| {
+                    s.organization = Some(id.clone());
+                    Ok(())
+                })?;
                 Ok(id)
             }
             _ => Err(buffer::no_organization()),
@@ -262,6 +284,50 @@ pub fn one_line(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A settings write applies to the config as it is at that moment: a
+    /// profile another run added or adopted since this run read the config
+    /// survives it, and a profile removed meanwhile is not written back.
+    #[test]
+    fn a_settings_write_keeps_profile_changes_made_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("bfr-ctx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut ctx = Ctx::new(CommonArgs::default(), Some(path.clone()), None);
+        let work = ProfileName::parse("work").unwrap();
+        let mut cfg = Config::default();
+        cfg.profiles.add(work.clone());
+        ctx.save_config(&cfg).unwrap();
+        ctx.profile = Some(work.clone());
+        let stale = ctx.config().unwrap();
+
+        // Another run adds a profile while this one waits on Buffer.
+        let mut other = ctx.config().unwrap();
+        other.profiles.add(ProfileName::parse("home").unwrap());
+        ctx.save_config(&other).unwrap();
+
+        ctx.update_settings(|s| {
+            s.organization = Some("000000000000000000000b01".into());
+            Ok(())
+        })
+        .unwrap();
+        let now = ctx.config().unwrap();
+        assert!(now.profiles.contains(&ProfileName::parse("home").unwrap()));
+        assert_eq!(
+            now.settings(&work).unwrap().organization.as_deref(),
+            Some("000000000000000000000b01")
+        );
+        assert!(!stale
+            .profiles
+            .contains(&ProfileName::parse("home").unwrap()));
+
+        // A profile removed meanwhile is refused, not written back.
+        ctx.save_config(&Config::default()).unwrap();
+        assert!(ctx.update_settings(|_| Ok(())).is_err());
+        assert!(ctx.config().unwrap().profiles.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn one_line_flattens_and_cuts() {

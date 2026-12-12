@@ -138,6 +138,24 @@ impl Store {
         self.vault.delete(entry)
     }
 
+    /// Whether the vault keeps a key that is not `name`'s: another
+    /// configured profile's, or the key stored before profiles while no
+    /// profile has adopted it yet (it is still waiting for `profiles
+    /// adopt`). Read by entry file, so no keychain read. While this holds,
+    /// the vault and its key must not be cleared.
+    pub fn other_keys_kept(
+        &self,
+        profiles: &Profiles,
+        name: &ProfileName,
+    ) -> Result<bool, CliError> {
+        for other in profiles.names().filter(|n| *n != name) {
+            if self.has_key(&entry(profiles, other))? {
+                return Ok(true);
+            }
+        }
+        Ok(profiles.legacy_owner().is_none() && self.has_key(LEGACY_KEY)?)
+    }
+
     /// Remove every entry and the vault's key; how many entries there were.
     pub fn clear(&self) -> Result<usize, CliError> {
         self.vault.clear()
@@ -264,5 +282,31 @@ mod tests {
         p.adopt_legacy(name("work"), LEGACY_KEY).unwrap();
         assert_eq!(entry(&p, &name("work")), "api-key");
         assert_eq!(entry(&p, &name("home")), "home/api-key");
+    }
+
+    #[test]
+    fn an_unadopted_earlier_key_counts_as_another_profiles_key() {
+        let name = |s: &str| ProfileName::parse(s).unwrap();
+        let dir = tmp("others");
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), &dir));
+        let mut p = Profiles::new();
+        p.add(name("home"));
+        store
+            .set_key("home/api-key", &Secret::new("synthetic-key-0001"))
+            .unwrap();
+        assert!(!store.other_keys_kept(&p, &name("home")).unwrap());
+        store
+            .set_key(LEGACY_KEY, &Secret::new("synthetic-key-0002"))
+            .unwrap();
+        // Not adopted yet: it is kept for `profiles adopt`.
+        assert!(store.other_keys_kept(&p, &name("home")).unwrap());
+        // Adopted by `work`: it is work's key, another profile's.
+        p.adopt_legacy(name("work"), LEGACY_KEY).unwrap();
+        assert!(store.other_keys_kept(&p, &name("home")).unwrap());
+        // For `work` itself, only home's key counts.
+        assert!(store.other_keys_kept(&p, &name("work")).unwrap());
+        store.delete_key("home/api-key").unwrap();
+        assert!(!store.other_keys_kept(&p, &name("work")).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

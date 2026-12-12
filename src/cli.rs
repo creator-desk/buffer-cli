@@ -267,8 +267,8 @@ pub struct ApiCmd {
 pub enum ConfigCmd {
     /// Print the resolved config file path. Needs no --profile.
     Path,
-    /// Show the whole configuration, or with --profile that profile's
-    /// settings.
+    /// Show the whole file (config-file/v1), or with --profile that
+    /// profile's settings (profile-settings/v1).
     Show,
     /// Set one of the profile's settings: organization.
     Set { key: String, value: String },

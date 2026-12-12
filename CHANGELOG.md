@@ -22,6 +22,14 @@ profile.
   `bfr --profile <NAME> auth login --from-env BFR_API_KEY`, then unset it.
 - `--org` and `BFR_ORG` still pick an organization, but only within the
   named profile's account. They never pick a profile.
+- `config show --json` has two shapes, each with its own schema. With
+  `--profile <NAME>` it is `profile-settings/v1`:
+  `{"profile", "settings": {"organization"}}`. Without `--profile` it is
+  `config-file/v1`, the whole file (`profiles`, plus the top-level
+  `organization` until it moves under the adopted profile). `config set`
+  and `config unset` print `profile-settings/v1`. Before, all three printed
+  `config/v1` as `{"organization"}`, so a script reading `.organization`
+  now reads `.settings.organization` with `--profile`.
 
 ### Adopting the existing sign-in
 
@@ -48,16 +56,41 @@ was sent.
   `--profile`, `config show` prints that profile's settings. Without it,
   `config show` prints the whole file.
 - The duplicate-post history is per profile: `history-<profile>.json`.
-- `auth status` and `auth login` report `profile`. `auth logout` reports
-  `profile` and `vault_kept`.
+- `auth status`, `auth login` (with or without `--no-verify`) and
+  `auth set-credential` report `profile`. `auth logout` reports `profile`
+  and `vault_kept`.
 - Messages that name a command include the run's profile.
 
 ### Changed
 
 - `auth logout --forget` removes that profile's key and settings. It
-  removes the vault's key only when no other profile keeps a key. Before,
-  it cleared the whole vault and config.
+  removes the vault's key only when the vault holds no other key: none of
+  another profile, and no key from before profiles still waiting for
+  `profiles adopt`. Before, it cleared the whole vault and config.
+- A settings write (`auth login`, `config set|unset`, the organization a
+  command finds on its first run) reloads the config at the moment of
+  writing and changes only that profile's settings. A profile added,
+  renamed or adopted by another run meanwhile is no longer overwritten.
 - cli-common v0.49.0, up from v0.46.0.
+
+### Rolling back to 0.1.x
+
+A 0.2.0 config is not one 0.1.x can use safely. 0.1.x reads only the
+top-level `organization`. The first time 0.2.0 moves that value under the
+adopted profile, or removes it with that profile, it first copies the file
+as it was to `config.json.pre-profiles` beside it, once. To go back:
+
+1. Install 0.1.x.
+2. Restore that copy over `~/.config/bfr/config.json`. If there is no copy,
+   the organization never moved and the file works as it is.
+3. Keep using the key from before profiles: the vault entry `api-key` is
+   untouched. 0.1.x ignores `profiles`, so keys of profiles added since
+   (`<profile>/api-key`) and their `history-<profile>.json` files are out of
+   its reach.
+
+Do not run `auth login`, `config set` or `auth logout --forget` on 0.1.x
+before returning to 0.2.0. 0.1.x writes the config without `profiles`, and
+`--forget` clears the whole vault, every profile's key included.
 
 ## 0.1.0
 

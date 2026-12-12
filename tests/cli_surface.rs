@@ -380,6 +380,7 @@ fn a_key_stored_without_verify_is_reported_and_removed() {
     assert_eq!(v["schema"], "auth-login/v1");
     assert_eq!(v["stored"], true);
     assert_eq!(v["verified"], false);
+    assert_eq!(v["profile"], "work");
 
     let out = bfr_in(&dir)
         .args(["auth", "status", "--json"])
@@ -390,11 +391,23 @@ fn a_key_stored_without_verify_is_reported_and_removed() {
     assert_eq!(v["credential_in_keychain"], true);
     assert_eq!(v["key_source"], "keychain");
 
-    bfr_in(&dir)
+    let out = bfr_in(&dir)
         .args(["auth", "login", "--stdin", "--no-verify", "--json"])
         .write_stdin("synthetic-key-0002\n")
         .assert()
         .code(2);
+    assert!(error_of(&out)["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("profile `work`"));
+    let out = bfr_in(&dir)
+        .args(["auth", "set-credential", "--stdin", "--overwrite", "--json"])
+        .write_stdin("synthetic-key-0002\n")
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["schema"], "auth-login/v1");
+    assert_eq!(v["profile"], "work");
 
     let out = bfr_in(&dir)
         .args(["auth", "logout", "--json"])
@@ -422,23 +435,28 @@ fn config_round_trips() {
         .assert()
         .success();
     let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    assert_eq!(v["schema"], "config/v1");
-    assert_eq!(v["organization"], "000000000000000000000b01");
+    assert_eq!(v["schema"], "profile-settings/v1");
+    assert_eq!(v["profile"], "work");
+    assert_eq!(v["settings"]["organization"], "000000000000000000000b01");
     // Without --profile, the whole file: the setting is the profile's.
     let out = bare_in(&dir)
         .args(["config", "show", "--json"])
         .assert()
         .success();
     let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["schema"], "config-file/v1");
     assert!(v.get("organization").is_none(), "{v}");
     assert_eq!(
         v["profiles"]["work"]["organization"],
         "000000000000000000000b01"
     );
-    bfr_in(&dir)
-        .args(["config", "unset", "organization"])
+    let out = bfr_in(&dir)
+        .args(["config", "unset", "organization", "--json"])
         .assert()
         .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["schema"], "profile-settings/v1");
+    assert!(v["settings"].get("organization").is_none(), "{v}");
     let out = bare_in(&dir)
         .args(["config", "path", "--json"])
         .assert()
@@ -736,6 +754,7 @@ fn adopt_names_the_key_stored_before_profiles() {
         .success();
     let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(v["authenticated"], true);
+    assert_eq!(v["account"], "000000000000000000000b01");
     assert!(bfr_dir.join("history.json").exists());
 
     // Removing it removes the earlier key, organization and history.
@@ -744,6 +763,9 @@ fn adopt_names_the_key_stored_before_profiles() {
         .assert()
         .success();
     assert!(!bfr_dir.join("history.json").exists());
+    assert!(!bfr::store::Store::test_at(bfr_dir.join("vault"))
+        .has_key("api-key")
+        .unwrap());
     let config = std::fs::read_to_string(bfr_dir.join("config.json")).unwrap();
     assert!(!config.contains("000000000000000000000b01"), "{config}");
     bare_in(&dir)
@@ -826,4 +848,44 @@ fn logout_forget_keeps_the_vault_while_another_profile_has_a_key() {
         .success();
     let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(v["vault_kept"], false);
+}
+
+#[test]
+fn logout_forget_keeps_the_earlier_key_waiting_to_be_adopted() {
+    let dir = tmp();
+    let vault = dir.join("bfr").join("vault");
+    bfr::store::Store::test_at(vault.clone())
+        .set_key(
+            "api-key",
+            &pk_cli_secrets::Secret::new("synthetic-key-0001"),
+        )
+        .unwrap();
+    // Upgraded, not adopted yet: a new profile signs in and forgets.
+    bare_in(&dir)
+        .args(["profiles", "add", "home"])
+        .assert()
+        .success();
+    bare_in(&dir)
+        .args(["--profile", "home", "auth", "set-credential", "--stdin"])
+        .write_stdin("synthetic-key-0002\n")
+        .assert()
+        .success();
+    let out = bare_in(&dir)
+        .args(["--profile", "home", "auth", "logout", "--forget", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["vault_kept"], true);
+    assert_eq!(v["entries_cleared"], 0);
+    let store = bfr::store::Store::test_at(vault);
+    assert!(store.has_key("api-key").unwrap());
+    assert_eq!(
+        store.key("api-key").unwrap().unwrap().expose(),
+        "synthetic-key-0001"
+    );
+    // ...and it can still be adopted.
+    bare_in(&dir)
+        .args(["profiles", "adopt", "work"])
+        .assert()
+        .success();
 }

@@ -122,8 +122,8 @@ With `--json`, a failure is one document: `{"error": {"code", "message",
 bfr --profile work account                     # the account and its organizations
 bfr --profile work media upload clip.mp4       # prints the asset id
 bfr --profile work api --query '{ account { id } }'
-bfr --profile work config show                 # the profile's settings
-bfr config show                                # the whole file
+bfr --profile work config show                 # the profile's settings (profile-settings/v1)
+bfr config show                                # the whole file (config-file/v1)
 bfr info
 ```
 

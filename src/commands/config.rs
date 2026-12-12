@@ -7,6 +7,20 @@ use serde_json::json;
 
 use super::{to_json, Ctx};
 use crate::cli::ConfigCmd;
+use crate::config::Settings;
+
+/// `config show --profile`, `config set` and `config unset`: one profile's
+/// settings, `{"profile", "settings": {"organization"}}`.
+pub const SETTINGS_SCHEMA: &str = "profile-settings";
+
+/// `config show` without `--profile`: the whole file as stored, the
+/// `profiles` and, until it moves under the adopted profile, the top-level
+/// `organization` from before profiles.
+pub const FILE_SCHEMA: &str = "config-file";
+
+fn settings_json(profile: &str, settings: &Settings) -> Result<serde_json::Value, CliError> {
+    Ok(json!({"profile": profile, "settings": to_json(settings)?}))
+}
 
 pub fn run(ctx: &Ctx, cmd: &ConfigCmd) -> Result<(), CliError> {
     match cmd {
@@ -21,29 +35,29 @@ pub fn run(ctx: &Ctx, cmd: &ConfigCmd) -> Result<(), CliError> {
         }
         ConfigCmd::Show => {
             let cfg = ctx.config()?;
-            let v = match &ctx.profile {
-                Some(_) => to_json(&ctx.settings(&cfg)?)?,
-                None => to_json(&cfg)?,
-            };
-            output::emit(ctx.json(), "config", v, |v| output::kv(v, 0));
+            match &ctx.profile {
+                Some(name) => {
+                    let v = settings_json(name.as_str(), &ctx.settings(&cfg)?)?;
+                    output::emit(ctx.json(), SETTINGS_SCHEMA, v, |v| output::kv(v, 0));
+                }
+                None => {
+                    output::emit(ctx.json(), FILE_SCHEMA, to_json(&cfg)?, |v| {
+                        output::kv(v, 0)
+                    });
+                }
+            }
         }
         ConfigCmd::Set { key, value } => {
-            let mut cfg = ctx.config()?;
-            let mut settings = ctx.settings(&cfg)?;
-            settings.set(key, value)?;
-            cfg.set_settings(ctx.profile()?, &settings)?;
-            ctx.save_config(&cfg)?;
-            output::emit(ctx.json(), "config", to_json(&settings)?, |_| {
+            let settings = ctx.update_settings(|s| s.set(key, value))?;
+            let v = settings_json(ctx.profile()?.as_str(), &settings)?;
+            output::emit(ctx.json(), SETTINGS_SCHEMA, v, |_| {
                 ctx.note(format!("{key} set"))
             });
         }
         ConfigCmd::Unset { key } => {
-            let mut cfg = ctx.config()?;
-            let mut settings = ctx.settings(&cfg)?;
-            settings.unset(key)?;
-            cfg.set_settings(ctx.profile()?, &settings)?;
-            ctx.save_config(&cfg)?;
-            output::emit(ctx.json(), "config", to_json(&settings)?, |_| {
+            let settings = ctx.update_settings(|s| s.unset(key))?;
+            let v = settings_json(ctx.profile()?.as_str(), &settings)?;
+            output::emit(ctx.json(), SETTINGS_SCHEMA, v, |_| {
                 ctx.note(format!("{key} removed"))
             });
         }

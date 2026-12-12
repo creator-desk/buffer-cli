@@ -11,6 +11,7 @@ use crate::cli::{AuthCmd, LoginCmd, StatusArgs};
 use crate::client::Client;
 use crate::config::Settings;
 use crate::store;
+use pk_cli_config::profile::ProfileName;
 
 pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
     match cmd {
@@ -18,19 +19,15 @@ pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
         AuthCmd::Status(a) => status(ctx, a),
         AuthCmd::Logout(a) => logout(ctx, a.forget),
         AuthCmd::SetCredential(a) => {
+            let name = ctx.profile()?;
             let entry = ctx.key_entry(&ctx.config()?)?;
             let store = ctx.store()?;
             if store.has_key(&entry)? && !a.overwrite {
-                return Err(already_stored());
+                return Err(already_stored(name));
             }
             let key = clean(a.source.read(None)?)?;
             store.set_key(&entry, &key)?;
-            output::emit(
-                ctx.json(),
-                "auth-login",
-                json!({"stored": true, "verified": false}),
-                |_| ctx.note("API key stored in the keychain vault, not checked with Buffer."),
-            );
+            stored_unchecked(ctx, name);
             Ok(())
         }
         AuthCmd::Key(a) => {
@@ -45,9 +42,24 @@ pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
     }
 }
 
-fn already_stored() -> CliError {
-    CliError::Usage("an API key is already stored".into())
+fn already_stored(name: &ProfileName) -> CliError {
+    CliError::Usage(format!("an API key is already stored for profile `{name}`"))
         .with_remedy("pass --overwrite to replace it")
+}
+
+/// The `auth-login` document of a key stored without asking Buffer.
+fn stored_unchecked(ctx: &Ctx, name: &ProfileName) {
+    output::emit(
+        ctx.json(),
+        "auth-login",
+        json!({"stored": true, "verified": false, "profile": name.as_str()}),
+        |_| {
+            ctx.note(format!(
+                "API key stored for profile `{name}` in the keychain vault, not checked with \
+                 Buffer."
+            ))
+        },
+    );
 }
 
 /// A key as pasted: surrounding whitespace dropped, and refused when empty
@@ -79,11 +91,10 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
         )));
     }
     let name = ctx.profile()?;
-    let mut cfg = ctx.config()?;
-    let entry = ctx.key_entry(&cfg)?;
+    let entry = ctx.key_entry(&ctx.config()?)?;
     let store = ctx.store()?;
     if store.has_key(&entry)? && !args.overwrite {
-        return Err(already_stored());
+        return Err(already_stored(name));
     }
     let prompt = if explicit {
         None
@@ -94,12 +105,7 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
 
     if args.no_verify {
         store.set_key(&entry, &key)?;
-        output::emit(
-            ctx.json(),
-            "auth-login",
-            json!({"stored": true, "verified": false}),
-            |_| ctx.note("API key stored in the keychain vault, not checked with Buffer."),
-        );
+        stored_unchecked(ctx, name);
         return Ok(());
     }
 
@@ -112,18 +118,21 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
     store.set_key(&entry, &key)?;
 
     let orgs = buffer::organizations(&account);
-    let mut settings = cfg.settings(name)?;
+    // The config as it is now, after the request: another run may have
+    // changed the profiles meanwhile.
+    let mut settings = ctx.settings(&ctx.config()?)?;
     let still_reached = settings
         .organization
         .as_deref()
         .is_some_and(|id| orgs.iter().any(|o| o["id"] == id));
     if !still_reached {
-        settings.organization = match orgs.as_slice() {
-            [one] => one["id"].as_str().map(str::to_string),
-            _ => None,
-        };
-        cfg.set_settings(name, &settings)?;
-        ctx.save_config(&cfg)?;
+        settings = ctx.update_settings(|s| {
+            s.organization = match orgs.as_slice() {
+                [one] => one["id"].as_str().map(str::to_string),
+                _ => None,
+            };
+            Ok(())
+        })?;
     }
     output::emit(
         ctx.json(),
@@ -222,21 +231,18 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
 /// other profile keeps a key in it. Other profiles are never touched.
 fn logout(ctx: &Ctx, forget: bool) -> Result<(), CliError> {
     let name = ctx.profile()?;
-    let mut cfg = ctx.config()?;
     let store = ctx.store()?;
-    let removed = store.delete_key(&ctx.key_entry(&cfg)?)?;
+    let removed = store.delete_key(&ctx.key_entry(&ctx.config()?)?)?;
     let mut cleared = 0;
     let mut vault_kept = false;
     if forget {
-        cfg.set_settings(name, &Settings::default())?;
-        ctx.save_config(&cfg)?;
-        // Whether another profile keeps a key, by its entry's file: no
-        // keychain read.
-        let mut others = false;
-        for other in cfg.profiles.names().filter(|n| *n != name) {
-            others |= store.has_key(&store::entry(&cfg.profiles, other))?;
-        }
-        if others {
+        ctx.update_settings(|s| {
+            *s = Settings::default();
+            Ok(())
+        })?;
+        // Another profile's key, or the earlier key not adopted yet, keeps
+        // the vault: by entry file, no keychain read.
+        if store.other_keys_kept(&ctx.config()?.profiles, name)? {
             vault_kept = true;
         } else {
             cleared = store.clear()?;
@@ -256,7 +262,7 @@ fn logout(ctx: &Ctx, forget: bool) -> Result<(), CliError> {
             ctx.note(match (removed, forget) {
                 (true, false) => "API key removed. It still works at Buffer until it is deleted at https://publish.buffer.com/settings/api.",
                 (false, false) => "No API key was stored for this profile.",
-                (_, true) if vault_kept => "API key and the profile's settings removed; the vault's key stays for the other profiles.",
+                (_, true) if vault_kept => "API key and the profile's settings removed; the vault's key stays for the other keys it holds.",
                 (_, true) => "API key, the profile's settings and the vault's key removed.",
             });
         },

@@ -73,7 +73,7 @@ impl ProfileHost for Host<'_> {
     fn save(&self, profiles: &Profiles) -> Result<(), CliError> {
         let mut cfg: Config = self.config.load()?;
         cfg.profiles = profiles.clone();
-        self.config.save(&cfg)
+        crate::config::save(self.config, &cfg)
     }
 
     fn rename_data(&self, from: &ProfileName, to: &ProfileName) -> Result<(), CliError> {
@@ -87,8 +87,10 @@ impl ProfileHost for Host<'_> {
             self.history_path(from, false)?,
             self.history_path(to, false)?,
         );
-        // Refuse before anything moves.
-        if old.exists() && new.exists() {
+        // Refuse before anything moves: a history already under the new
+        // name (a stale file, an interrupted remove) is another account's
+        // record, never one to inherit.
+        if new.exists() {
             return Err(CliError::Usage(format!(
                 "{} exists already; move it aside to rename `{from}` to `{to}`",
                 new.display()
@@ -116,7 +118,7 @@ impl ProfileHost for Host<'_> {
                 self.store.delete_key(entry)?;
                 let mut cfg: Config = self.config.load()?;
                 if cfg.organization.take().is_some() {
-                    self.config.save(&cfg)?;
+                    crate::config::save(self.config, &cfg)?;
                 }
             }
             None => {
@@ -223,6 +225,30 @@ mod tests {
         assert!(!store.has_key("api-key").unwrap());
         assert!(!dir.join("history.json").exists());
         assert!(cfg_store.load::<Config>().unwrap().organization.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rename_onto_a_stale_history_is_refused_even_without_one_of_its_own() {
+        let dir = tmp("stale");
+        let cfg_store = ConfigStore::new(BIN).with_override(Some(dir.join("config.json")));
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
+        let host = Host {
+            config: &cfg_store,
+            store: store.clone(),
+            quiet: true,
+        };
+        let mut p = Profiles::new();
+        p.add(name("home"));
+        host.save(&p).unwrap();
+        store
+            .set_key("home/api-key", &Secret::new("synthetic-key-0004"))
+            .unwrap();
+        // `home` has posted nothing; a stale history sits under `brand2`.
+        std::fs::write(dir.join("history-brand2.json"), "[]").unwrap();
+        assert!(host.rename_data(&name("home"), &name("brand2")).is_err());
+        assert!(store.has_key("home/api-key").unwrap());
+        assert!(!store.has_key("brand2/api-key").unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

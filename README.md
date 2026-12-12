@@ -20,6 +20,30 @@ make install                      # from a checkout: cargo install, signed
 Release builds for macOS (Apple Silicon and Intel) and Linux are on the
 releases page.
 
+## Profiles
+
+Each Buffer account is a named profile (`work`, `home`), and every command
+that touches an account needs `--profile <NAME>`. There is no default
+profile, no environment variable that picks one, and a lone profile is
+never picked for you: without the flag a command exits 2 listing the
+profiles. `--help`, `--version`, `info`, `profiles …`, `config path`,
+`config show`, `completions` and `self-update` need none.
+
+```sh
+bfr profiles add work              # one per Buffer account
+bfr profiles list
+bfr profiles rename work brand1    # moves its key and history
+bfr profiles remove brand1 --force # removes its key, settings and history
+bfr profiles adopt work            # the key stored before profiles becomes `work`
+```
+
+Coming from 0.1, `adopt` before you add a profile for the same account: a
+new profile does not know which videos 0.1 already posted. `profiles add`
+says so while the earlier key or history belongs to no profile.
+
+A profile keeps its own key, its own organization setting and its own post
+history. A second brand with its own Buffer account is a second profile.
+
 ## Sign in
 
 Create an API key at https://publish.buffer.com/settings/api with the
@@ -27,20 +51,27 @@ scopes `account:read`, `posts:read`, `posts:write`, `assets:read` and
 `assets:write`, then:
 
 ```sh
-pbpaste | bfr auth login --stdin   # checks the key with Buffer, then stores it
-bfr auth status                    # reads no keychain item
-bfr auth key                       # the first call after an install, at the screen
+bfr profiles add work
+pbpaste | bfr --profile work auth login --stdin   # checks the key with Buffer, then stores it
+bfr --profile work auth status                    # reads no keychain item
+bfr --profile work auth key                       # the first call after an install, at the screen
 ```
 
-The key is never taken on the command line. `BFR_API_KEY` overrides the
-stored key for one run. When the key reaches one organization, login
-remembers it; otherwise `bfr config set organization <ID>` or `--org`.
+The key is never taken on the command line, and no environment variable
+supplies it: `BFR_API_KEY`, read before profiles, is now refused by name
+(store it with `bfr --profile <NAME> auth login --from-env BFR_API_KEY`).
+When the key reaches one organization, login remembers it in the profile;
+otherwise `bfr --profile <NAME> config set organization <ID>`. `--org <ID>`
+(or `BFR_ORG`) picks another organization of the profile's account for one
+run; it never picks a profile. `bfr --profile <NAME> auth status --check`
+says when the key does not reach the organization, and whether that came from
+the profile or from `--org`/`BFR_ORG`.
 
 ## Post a video
 
 ```sh
-bfr channels list
-bfr posts create --channel tiktok --video clip.mp4 --caption-file caption.txt \
+bfr --profile work channels list
+bfr --profile work posts create --channel tiktok --video clip.mp4 --caption-file caption.txt \
   --at 2026-12-24T18:00:00Z --force --json
 ```
 
@@ -54,7 +85,8 @@ service: one request up to 100 MB, 48 MB parts above, 1 GB at most.
 `posts create` asks before posting; `--force` skips that, and without a
 terminal it is required. `--dry-run` resolves the channel and checks
 everything without uploading. The same file to the same channel is refused
-the second time unless `--again`, from this machine's history.
+the second time unless `--again`, from this machine's history of that
+profile.
 
 TikTok options: `--ai-generated`, `--your-brand`, `--branded-content`,
 `--thumbnail-ms`.
@@ -62,17 +94,17 @@ TikTok options: `--ai-generated`, `--your-brand`, `--branded-content`,
 ## Read posts
 
 ```sh
-bfr posts list --channel tiktok --status scheduled,sent,error
-bfr posts get <POST_ID>            # status, scheduled_at, sent_at, url once sent
-bfr posts get --video clip.mp4     # the post this machine made from that file
-bfr posts delete <POST_ID> --force
+bfr --profile work posts list --channel tiktok --status scheduled,sent,error
+bfr --profile work posts get <POST_ID>         # status, scheduled_at, sent_at, url once sent
+bfr --profile work posts get --video clip.mp4  # the post this machine made from that file
+bfr --profile work posts delete <POST_ID> --force
 ```
 
 ## Limits
 
 Buffer's free plan allows 150 requests per 15 minutes, 600 per 24 hours and
 1,000 per channel per 30 days, shared by every key on the account, and 10
-queued posts per channel. `bfr limits` shows what is left. A 429 that asks
+queued posts per channel. `bfr --profile <NAME> limits` shows what is left. A 429 that asks
 for a minute or less is waited out; a longer one exits 5 with reason
 `rate_limited`, the window and the wait.
 
@@ -81,10 +113,10 @@ for a minute or less is waited out; a longer one exits 5 with reason
 | Code | Meaning |
 |---|---|
 | 0 | done |
-| 2 | refused input: a bad argument, or Buffer refusing the post (`InvalidInputError`) |
+| 2 | refused input: a bad argument, a missing or unknown `--profile`, or Buffer refusing the post (`InvalidInputError`) |
 | 3 | no key, or a key Buffer refuses or that lacks a scope |
 | 4 | not found |
-| 5 | Buffer failed or is rate limited (`reason`: `rate_limited`, `limit_reached`, `outcome_unknown`) |
+| 5 | Buffer failed or is rate limited (`reason`: `rate_limited`, `limit_reached`, `outcome_unknown`), or another run held the config's lock for 10 seconds (try again) |
 | 6 | a change that needs `--force` without a terminal |
 
 With `--json`, a failure is one document: `{"error": {"code", "message",
@@ -93,10 +125,11 @@ With `--json`, a failure is one document: `{"error": {"code", "message",
 ## Everything else
 
 ```sh
-bfr account                        # the account and its organizations
-bfr media upload clip.mp4          # prints the asset id
-bfr api --query '{ account { id } }'
-bfr config show
+bfr --profile work account                     # the account and its organizations
+bfr --profile work media upload clip.mp4       # prints the asset id
+bfr --profile work api --query '{ account { id } }'
+bfr --profile work config show                 # the profile's settings (profile-settings/v1)
+bfr config show                                # the whole file (config-file/v1)
 bfr info
 ```
 

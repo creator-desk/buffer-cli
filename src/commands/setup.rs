@@ -14,10 +14,12 @@ pub fn info(_ctx: &Ctx) -> Result<(), CliError> {
         AuthInfo {
             required: true,
             method: "password".into(),
-            login_hint: Some(format!("pbpaste | {BIN} auth login --stdin")),
+            login_hint: Some(format!(
+                "{BIN} profiles add <NAME>; pbpaste | {BIN} --profile <NAME> auth login --stdin"
+            )),
         },
         &[
-            "auth", "account", "channels", "media", "posts", "limits", "api", "config",
+            "profiles", "auth", "account", "channels", "media", "posts", "limits", "api", "config",
         ],
     )
     .with_build(pk_cli_core::build_info!());

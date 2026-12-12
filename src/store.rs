@@ -1,13 +1,19 @@
 //! Where the API key is kept: the one seam that knows.
 //!
-//! bfr keeps one secret, the Buffer API key, in its vault
+//! bfr keeps one secret per profile, a Buffer API key, in its vault
 //! (`pk_cli_auth::vault`, cli-common DESIGN.md §2.5): an encrypted owner-only
 //! file under `~/.config/bfr/vault/`, sealed with one key, the keychain item
-//! `vault-key` in `piekstra.bfr`. A run with nothing stored reads no
-//! keychain item at all.
+//! `vault-key` in `piekstra.bfr`, which serves every profile. A run with
+//! nothing stored reads no keychain item at all.
 //!
-//! [`KEY_ENV`] overrides the vault for one run (an MCP bundle, CI, `op run
-//! --`): environment before keychain, as the family's precedence says.
+//! A profile's key is the vault entry `<profile>/api-key` ([`entry`]). The
+//! key stored before profiles is the entry `api-key` ([`LEGACY_KEY`]); the
+//! profile that adopted it (`bfr profiles adopt <NAME>`) keeps reading it
+//! there, so nothing is moved.
+//!
+//! No environment variable supplies the key: one would choose the account
+//! whatever `--profile` says. `BFR_API_KEY`, which did before profiles, is
+//! refused by name ([`refuse_env_key`]).
 //!
 //! [`KEYCHAIN_SERVICE_ENV`] is for the tests and the smoke run: while it is
 //! set, the vault is under `$XDG_CONFIG_HOME/bfr/vault`, which must then be
@@ -18,6 +24,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use pk_cli_auth::vault::{self, KeyStore, Vault};
+use pk_cli_config::profile::{ProfileName, Profiles};
 use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::Secret;
 
@@ -28,26 +35,43 @@ use crate::BIN;
 /// tests and the smoke run only.
 pub const KEYCHAIN_SERVICE_ENV: &str = "BFR_KEYCHAIN_SERVICE";
 
-/// The API key for one run, read before the vault.
+/// The variable that supplied the key before profiles; no longer read.
 pub const KEY_ENV: &str = "BFR_API_KEY";
 
-/// The vault entry holding the API key.
-pub const KEY: &str = "api-key";
+/// The name of a profile's entry under `<profile>/`, and the whole name of
+/// the entry the key was kept in before profiles.
+pub const LEGACY_KEY: &str = "api-key";
 
-/// Where the API key came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    Env,
-    Vault,
+/// The vault entry holding `name`'s API key: the earlier entry for the
+/// profile that adopted it, else `<name>/api-key`. (`pk_cli_auth::profile::
+/// Slot` would call an adopted credential a keychain item; bfr's earlier
+/// key was already a vault entry, so both cases are entries here.)
+pub fn entry(profiles: &Profiles, name: &ProfileName) -> String {
+    match profiles.legacy_credential(name) {
+        Some(legacy) => legacy.to_string(),
+        None => format!("{name}/{LEGACY_KEY}"),
+    }
 }
 
-impl Source {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Source::Env => "env",
-            Source::Vault => "keychain",
-        }
+/// `BFR_API_KEY` set is an error naming it, so a script that relied on it
+/// learns why its key is not used, rather than running as the named
+/// profile's stored key without noticing.
+pub fn refuse_env_key() -> Result<(), CliError> {
+    let set = std::env::var(KEY_ENV)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    if set {
+        return Err(CliError::Usage(format!(
+            "{KEY_ENV} is no longer read: a key from the environment would choose the account \
+             whatever --profile says"
+        ))
+        .with_remedy(format!(
+            "store it under the profile with `{} auth login --from-env {KEY_ENV}`, then unset \
+             {KEY_ENV}",
+            crate::bfr()
+        )));
     }
+    Ok(())
 }
 
 /// bfr's vault.
@@ -60,20 +84,26 @@ impl Store {
     /// The store every command uses: the vault of `piekstra.bfr`, or with
     /// [`KEYCHAIN_SERVICE_ENV`] a test's.
     pub fn open() -> Result<Store, CliError> {
-        let vault = if hermetic() {
-            let dir = test_vault_dir()?;
-            Vault::new(
-                TestFileKeys {
-                    dir: dir.with_file_name("test-keys"),
-                },
-                dir,
-            )
-        } else {
-            Vault::for_binary(BIN)?
-        };
+        if hermetic() {
+            return Ok(Store::test_at(test_vault_dir()?));
+        }
         Ok(Store {
-            vault: Arc::new(vault),
+            vault: Arc::new(Vault::for_binary(BIN)?),
         })
+    }
+
+    /// The hermetic store a test or the smoke run gets: the vault in
+    /// `vault_dir`, its key a file in `test-keys` beside it. Public so the
+    /// integration tests can lay out the state an older bfr left.
+    pub fn test_at(vault_dir: PathBuf) -> Store {
+        Store {
+            vault: Arc::new(Vault::new(
+                TestFileKeys {
+                    dir: vault_dir.with_file_name("test-keys"),
+                },
+                vault_dir,
+            )),
+        }
     }
 
     /// A store over `vault`: the unit tests' in-memory one.
@@ -87,51 +117,73 @@ impl Store {
         &self.vault
     }
 
-    /// Whether a key is stored, read without the key (no keychain read).
-    pub fn has_key(&self) -> Result<bool, CliError> {
-        self.vault.contains(KEY)
+    /// Whether a key is stored in `entry`, read without the key (no
+    /// keychain read).
+    pub fn has_key(&self, entry: &str) -> Result<bool, CliError> {
+        self.vault.contains(entry)
     }
 
-    /// The stored key, `None` when there is none.
-    pub fn key(&self) -> Result<Option<Secret>, CliError> {
-        self.vault.get(KEY).map_err(remedied)
+    /// The key stored in `entry`, `None` when there is none.
+    pub fn key(&self, entry: &str) -> Result<Option<Secret>, CliError> {
+        self.vault.get(entry).map_err(|e| self.remedied(e))
     }
 
-    pub fn set_key(&self, key: &Secret) -> Result<(), CliError> {
-        self.vault.put(KEY, key).map_err(remedied)
+    pub fn set_key(&self, entry: &str, key: &Secret) -> Result<(), CliError> {
+        self.vault.put(entry, key).map_err(|e| self.remedied(e))
     }
 
-    /// Remove the key; whether there was one. Reads no keychain item.
-    pub fn delete_key(&self) -> Result<bool, CliError> {
-        self.vault.delete(KEY)
+    /// Undo [`Store::set_key`] of `wrote`: put `previous` back, or leave the
+    /// entry empty without one. Only while the entry still holds `wrote`,
+    /// so another run's key is never replaced.
+    pub fn put_back(
+        &self,
+        entry: &str,
+        wrote: &Secret,
+        previous: Option<&Secret>,
+    ) -> Result<(), CliError> {
+        if self
+            .key(entry)?
+            .is_none_or(|k| k.expose() != wrote.expose())
+        {
+            return Ok(());
+        }
+        match previous {
+            Some(key) => self.set_key(entry, key),
+            None => self.delete_key(entry).map(|_| ()),
+        }
     }
 
-    /// Remove every entry and the vault's key; how many entries there were.
-    pub fn clear(&self) -> Result<usize, CliError> {
-        self.vault.clear()
+    /// Remove the key in `entry`; whether there was one. Reads no keychain
+    /// item.
+    pub fn delete_key(&self, entry: &str) -> Result<bool, CliError> {
+        self.vault.delete(entry)
     }
-}
 
-/// The key from [`KEY_ENV`], when set and not blank.
-pub fn env_key() -> Option<Secret> {
-    std::env::var(KEY_ENV)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .map(Secret::new)
-}
+    /// Remove the vault's key when no entry is left: `false`, and nothing
+    /// removed, with any. It looks at the entry files, so a key no
+    /// configured profile points to (one waiting for `profiles adopt`, one a
+    /// stopped `profiles rename` moved) and a file that does not decrypt
+    /// keep it. Reads no keychain item.
+    pub fn clear_if_empty(&self) -> Result<bool, CliError> {
+        self.vault.clear_if_empty()
+    }
 
-/// The vault's errors with bfr's own commands as their remedies.
-fn remedied(e: CliError) -> CliError {
-    match e.remedy() {
-        Some(vault::REMEDY_DELETE_ENTRY) => e
-            .with_remedy(format!("`{BIN} auth logout`, then `{BIN} auth login`"))
-            .because(Reason::CredentialUnreadable),
-        Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
-            "`{BIN} auth logout --forget` removes the key and the vault's key; then `{BIN} \
-             auth login`"
-        )),
-        _ => e,
+    /// The vault's errors with bfr's own commands as their remedies.
+    fn remedied(&self, e: CliError) -> CliError {
+        let bfr = crate::bfr();
+        match e.remedy() {
+            Some(vault::REMEDY_DELETE_ENTRY) => e
+                .with_remedy(format!("`{bfr} auth logout`, then `{bfr} auth login`"))
+                .because(Reason::CredentialUnreadable),
+            // Every entry is lost with the key, and `--forget` clears the vault
+            // only when it is empty.
+            Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
+                "no key in the vault can be read any more: move {} aside, run `{bfr} auth logout \
+                 --forget`, then sign in to each profile again with `auth login`",
+                self.vault.dir().display()
+            )),
+            _ => e,
+        }
     }
 }
 
@@ -215,13 +267,62 @@ mod tests {
         let dir = tmp("key");
         let keys = MemoryKeys::new();
         let store = Store::with_vault(Vault::new(keys, &dir));
-        assert!(!store.has_key().unwrap());
-        assert!(store.key().unwrap().is_none());
-        store.set_key(&Secret::new("synthetic-key-0001")).unwrap();
-        assert!(store.has_key().unwrap());
-        assert_eq!(store.key().unwrap().unwrap().expose(), "synthetic-key-0001");
-        assert!(store.delete_key().unwrap());
-        assert!(!store.delete_key().unwrap());
+        let e = "work/api-key";
+        assert!(!store.has_key(e).unwrap());
+        assert!(store.key(e).unwrap().is_none());
+        store
+            .set_key(e, &Secret::new("synthetic-key-0001"))
+            .unwrap();
+        assert!(store.has_key(e).unwrap());
+        assert!(!store.has_key(LEGACY_KEY).unwrap());
+        assert_eq!(
+            store.key(e).unwrap().unwrap().expose(),
+            "synthetic-key-0001"
+        );
+        assert!(store.delete_key(e).unwrap());
+        assert!(!store.delete_key(e).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn put_back_undoes_only_its_own_write() {
+        let dir = tmp("put-back");
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), &dir));
+        let e = "work/api-key";
+        let [before, wrote, other] = ["before", "wrote", "other"].map(Secret::new);
+        let held = || store.key(e).unwrap().map(|k| k.expose().to_string());
+
+        // There was no key: the new one goes.
+        store.set_key(e, &wrote).unwrap();
+        store.put_back(e, &wrote, None).unwrap();
+        assert_eq!(held(), None);
+
+        // There was one: it returns.
+        store.set_key(e, &wrote).unwrap();
+        store.put_back(e, &wrote, Some(&before)).unwrap();
+        assert_eq!(held().as_deref(), Some("before"));
+
+        // Another run stored its key meanwhile: it stays.
+        for previous in [None, Some(&before)] {
+            store.set_key(e, &other).unwrap();
+            store.put_back(e, &wrote, previous).unwrap();
+            assert_eq!(held().as_deref(), Some("other"));
+        }
+
+        // Another run signed out meanwhile: nothing returns.
+        store.delete_key(e).unwrap();
+        store.put_back(e, &wrote, Some(&before)).unwrap();
+        assert_eq!(held(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_adopted_profile_keeps_the_earlier_entry_and_others_get_their_own() {
+        let name = |s: &str| ProfileName::parse(s).unwrap();
+        let mut p = Profiles::new();
+        p.add(name("home"));
+        p.adopt_legacy(name("work"), LEGACY_KEY).unwrap();
+        assert_eq!(entry(&p, &name("work")), "api-key");
+        assert_eq!(entry(&p, &name("home")), "home/api-key");
     }
 }

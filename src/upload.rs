@@ -14,7 +14,6 @@ use pk_cli_core::{block_on, CliError, Reason};
 use serde_json::{json, Value};
 
 use crate::client::{printable, Client, MAX_WAIT, RATE_LIMITED};
-use crate::BIN;
 
 /// Buffer's upload service.
 pub const UPLOAD_ROOT: &str = "https://uploads.buffer.com";
@@ -247,6 +246,7 @@ fn asset(resp: &HttpResponse, ok: &[u16]) -> Result<Value, CliError> {
 
 /// An upload's error status, mapped.
 pub fn upload_error(resp: &HttpResponse) -> CliError {
+    let bfr = crate::bfr();
     let said = serde_json::from_str::<Value>(&resp.body)
         .ok()
         .and_then(|v| {
@@ -270,7 +270,7 @@ pub fn upload_error(resp: &HttpResponse) -> CliError {
         403 => CliError::Auth(what)
             .because(Reason::Forbidden)
             .with_remedy(format!(
-                "the key needs the assets:write scope, and the organization must be yours (`{BIN} \
+                "the key needs the assets:write scope, and the organization must be yours (`{bfr} \
              account`)"
             )),
         413 | 415 | 422 => CliError::Usage(what).because(Reason::BadRequest),

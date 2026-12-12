@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use pk_cli_config::profile::ProfileName;
 use pk_cli_core::transport::Transport;
 use pk_cli_core::{confirm, output, CliError};
 use serde_json::{json, Value};
@@ -13,7 +14,7 @@ use crate::cli::{CreateArgs, GetArgs, ListArgs, PostsCmd};
 use crate::client::{Client, OUTCOME_UNKNOWN};
 use crate::history::{self, History, Record};
 use crate::upload::{self, Uploader};
-use crate::{config, time, BIN};
+use crate::{config, time};
 
 /// The longest caption TikTok takes with a video, in characters.
 pub const TIKTOK_CAPTION_MAX: usize = 2200;
@@ -30,8 +31,68 @@ pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
     }
 }
 
+/// The history of this run's profile, to look in.
 fn history(ctx: &Ctx) -> Result<History, CliError> {
-    Ok(History::beside(&ctx.store_cfg.path()?))
+    history_of(ctx, &ctx.config()?, ctx.profile()?)
+}
+
+fn history_of(ctx: &Ctx, cfg: &config::Config, name: &ProfileName) -> Result<History, CliError> {
+    Ok(History::beside(
+        &ctx.store_cfg.path()?,
+        &history::file_name(name.as_str(), cfg.is_adopted(name)),
+    ))
+}
+
+/// Record a post about to be created. One step under the config's lock,
+/// where `profiles rename|remove` move or drop the history: the profile
+/// must still be the one this run started with (`entry`, where its key
+/// was), or the record would go to a file no profile reads and the video
+/// could be posted twice. The history is looked at again too, since
+/// another run may have sent the video during the upload.
+fn record_before_sending(
+    ctx: &Ctx,
+    entry: &str,
+    record: &Record,
+    a: &CreateArgs,
+) -> Result<(), CliError> {
+    config::update(&ctx.store_cfg, |cfg| {
+        ctx.still_here(cfg, Some(entry)).map_err(|e| {
+            e.with_remedy(format!(
+                "no post was made; `{} profiles list` names the profiles there are now",
+                crate::BIN
+            ))
+        })?;
+        let history = history_of(ctx, cfg, ctx.profile()?)?;
+        if !a.again {
+            if let Some(r) = history.find(&record.sha256, Some(&record.channel_id))? {
+                return Err(sent_before(&r, &a.video));
+            }
+        }
+        history.put(record)
+    })
+}
+
+/// Change the record of `asset_id` after Buffer answered, in whichever
+/// profile's history holds it now: a rename since took it along. With the
+/// profile removed there is none, and no file is made for it. What Buffer
+/// did is already decided, so a failure here is a note, never the
+/// command's result.
+fn settle_record(ctx: &Ctx, asset_id: &str, change: impl FnOnce(&History) -> Result<(), CliError>) {
+    let settled = config::update(&ctx.store_cfg, |cfg| {
+        for name in cfg.profiles.names() {
+            let history = history_of(ctx, cfg, name)?;
+            let holds = history
+                .records()
+                .is_ok_and(|all| all.iter().any(|r| r.asset_id == asset_id));
+            if holds {
+                return change(&history);
+            }
+        }
+        Ok(())
+    });
+    if let Err(e) = settled {
+        ctx.note(format!("The post history was not updated: {e}"));
+    }
 }
 
 /// The caption from --caption or --caption-file, trailing newlines dropped.
@@ -63,10 +124,12 @@ fn due_at(at: Option<&str>, now: i64) -> Result<Option<String>, CliError> {
 }
 
 fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
+    let bfr = crate::bfr();
     // Everything that can be checked here is checked before the keychain or
     // the network.
     let cfg = ctx.config()?;
     ctx.chosen_org(&cfg)?;
+    let entry = ctx.key_entry(&cfg)?;
     upload::check_video(&a.video)?;
     let text = caption(a)?;
     let due = due_at(a.at.as_deref(), crate::now() as i64)?;
@@ -196,7 +259,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
         post_id: None,
         created_at: pk_cli_core::dates::fmt_rfc3339(crate::now() as i64),
     };
-    history.put(&record)?;
+    record_before_sending(ctx, &entry, &record, a)?;
 
     let new = NewPost {
         channel_id: &channel_id,
@@ -214,12 +277,12 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
             return Err(e);
         }
         Err(e) => {
-            history.remove(&asset_id)?;
+            settle_record(ctx, &asset_id, |h| h.remove(&asset_id));
             return Err(e);
         }
     };
     record.post_id = post["id"].as_str().map(str::to_string);
-    history.put(&record)?;
+    settle_record(ctx, &asset_id, |h| h.put(&record));
 
     let mut v = buffer::post_json(&post);
     v["channel_name"] = ch["name"].clone();
@@ -235,7 +298,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
             None => println!("Buffer publishes it from the queue."),
         }
         println!(
-            "`{BIN} posts get {}` shows its status and, once sent, its link.",
+            "`{bfr} posts get {}` shows its status and, once sent, its link.",
             v["id"].as_str().unwrap_or("")
         );
     });
@@ -243,6 +306,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
 }
 
 fn sent_before(r: &Record, video: &Path) -> CliError {
+    let bfr = crate::bfr();
     match &r.post_id {
         Some(id) => CliError::Usage(format!(
             "{} went to channel {} before, as post {id} ({})",
@@ -251,7 +315,7 @@ fn sent_before(r: &Record, video: &Path) -> CliError {
             r.created_at
         ))
         .with_remedy(format!(
-            "`{BIN} posts get {id}` shows it; pass --again to post it once more"
+            "`{bfr} posts get {id}` shows it; pass --again to post it once more"
         )),
         None => CliError::Usage(format!(
             "{} was sent to channel {} before ({}) and Buffer never confirmed the post",
@@ -260,7 +324,7 @@ fn sent_before(r: &Record, video: &Path) -> CliError {
             r.created_at
         ))
         .with_remedy(format!(
-            "`{BIN} posts get --video {}` looks for it; pass --again to send it anyway",
+            "`{bfr} posts get --video {}` looks for it; pass --again to send it anyway",
             video.display()
         )),
     }
@@ -274,6 +338,7 @@ fn wait_ready<T: Transport>(
     org: &str,
     id: &str,
 ) -> Result<(), CliError> {
+    let bfr = crate::bfr();
     let mut wait = Duration::from_secs(5);
     let mut waited = Duration::ZERO;
     while waited < Duration::from_secs(300) {
@@ -304,10 +369,11 @@ fn wait_ready<T: Transport>(
     Err(CliError::Upstream(format!(
         "Buffer was still processing the video after five minutes (asset {id})"
     ))
-    .with_remedy(format!("`{BIN} media get {id}` shows when it is ready")))
+    .with_remedy(format!("`{bfr} media get {id}` shows when it is ready")))
 }
 
 fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
+    let bfr = crate::bfr();
     let cfg = ctx.config()?;
     ctx.chosen_org(&cfg)?;
     if let Some(id) = &a.id {
@@ -373,7 +439,7 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
     {
         Some(post) => {
             record.post_id = post["id"].as_str().map(str::to_string);
-            history.put(&record)?;
+            settle_record(ctx, &record.asset_id, |h| h.put(&record));
             emit_post(ctx, post);
             Ok(())
         }
@@ -383,7 +449,7 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
             record.created_at
         ))
         .with_remedy(format!(
-            "send it again with `{BIN} posts create ... --again`"
+            "send it again with `{bfr} posts create ... --again`"
         ))),
     }
 }

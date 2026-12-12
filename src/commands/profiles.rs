@@ -104,10 +104,11 @@ impl<'a> Host<'a> {
     fn report(&self, moved: &ProfileMove) {
         if moved.unreadable > 0 && !self.quiet {
             eprintln!(
-                "{} file(s) in the vault do not decrypt and were left as they are; `{BIN} \
-                 --profile <NAME> auth logout --forget` clears the vault once it holds no \
-                 other key",
-                moved.unreadable
+                "{} file(s) in the vault at {} do not decrypt and were left as they are. To \
+                 start the vault over, move that directory aside and sign in to each profile \
+                 again.",
+                moved.unreadable,
+                self.store.vault().dir().display()
             );
         }
     }

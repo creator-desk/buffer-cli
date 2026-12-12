@@ -87,9 +87,7 @@ pub enum AuthCmd {
     /// --check also asks Buffer whether it accepts the key.
     Status(StatusArgs),
     /// Remove the profile's stored key; --forget also removes its settings,
-    /// and the vault's key once the vault holds no other key. A key left
-    /// under a name no profile has, as by an interrupted `profiles rename`,
-    /// is not counted: finish the rename first.
+    /// and the vault's key once the vault is empty.
     Logout(pk_cli_auth::LogoutArgs),
     /// Store a key without checking it with Buffer (--stdin or --from-env).
     SetCredential(pk_cli_auth::SetCredentialArgs),

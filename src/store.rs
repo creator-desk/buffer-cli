@@ -125,11 +125,11 @@ impl Store {
 
     /// The key stored in `entry`, `None` when there is none.
     pub fn key(&self, entry: &str) -> Result<Option<Secret>, CliError> {
-        self.vault.get(entry).map_err(remedied)
+        self.vault.get(entry).map_err(|e| self.remedied(e))
     }
 
     pub fn set_key(&self, entry: &str, key: &Secret) -> Result<(), CliError> {
-        self.vault.put(entry, key).map_err(remedied)
+        self.vault.put(entry, key).map_err(|e| self.remedied(e))
     }
 
     /// Undo [`Store::set_key`] of `wrote`: put `previous` back, or leave the
@@ -159,48 +159,31 @@ impl Store {
         self.vault.delete(entry)
     }
 
-    /// Whether the vault keeps a key that is not `name`'s: another
-    /// configured profile's, or the key stored before profiles while no
-    /// profile has adopted it yet (it is still waiting for `profiles
-    /// adopt`). Read by entry file, so no keychain read. While this holds,
-    /// the vault and its key must not be cleared.
-    ///
-    /// Only keys a configured profile points to are counted. One under a
-    /// name no profile has (a `profiles rename` stopped between moving the
-    /// key and the config, a profile dropped from the config) is missed:
-    /// cli-common's `Vault` cannot yet count its entries without reading
-    /// the keychain. The `--forget` help and docs state this limit.
-    pub fn other_keys_kept(
-        &self,
-        profiles: &Profiles,
-        name: &ProfileName,
-    ) -> Result<bool, CliError> {
-        for other in profiles.names().filter(|n| *n != name) {
-            if self.has_key(&entry(profiles, other))? {
-                return Ok(true);
-            }
+    /// Remove the vault's key when no entry is left: `false`, and nothing
+    /// removed, with any. It looks at the entry files, so a key no
+    /// configured profile points to (one waiting for `profiles adopt`, one a
+    /// stopped `profiles rename` moved) and a file that does not decrypt
+    /// keep it. Reads no keychain item.
+    pub fn clear_if_empty(&self) -> Result<bool, CliError> {
+        self.vault.clear_if_empty()
+    }
+
+    /// The vault's errors with bfr's own commands as their remedies.
+    fn remedied(&self, e: CliError) -> CliError {
+        let bfr = crate::bfr();
+        match e.remedy() {
+            Some(vault::REMEDY_DELETE_ENTRY) => e
+                .with_remedy(format!("`{bfr} auth logout`, then `{bfr} auth login`"))
+                .because(Reason::CredentialUnreadable),
+            // Every entry is lost with the key, and `--forget` clears the vault
+            // only when it is empty.
+            Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
+                "no key in the vault can be read any more: move {} aside, run `{bfr} auth logout \
+                 --forget`, then sign in to each profile again with `auth login`",
+                self.vault.dir().display()
+            )),
+            _ => e,
         }
-        Ok(profiles.legacy_owner().is_none() && self.has_key(LEGACY_KEY)?)
-    }
-
-    /// Remove every entry and the vault's key; how many entries there were.
-    pub fn clear(&self) -> Result<usize, CliError> {
-        self.vault.clear()
-    }
-}
-
-/// The vault's errors with bfr's own commands as their remedies.
-fn remedied(e: CliError) -> CliError {
-    let bfr = crate::bfr();
-    match e.remedy() {
-        Some(vault::REMEDY_DELETE_ENTRY) => e
-            .with_remedy(format!("`{bfr} auth logout`, then `{bfr} auth login`"))
-            .because(Reason::CredentialUnreadable),
-        Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
-            "`{bfr} auth logout --forget` removes the key, and the vault's key once the vault \
-             holds no other key; then `{bfr} auth login`"
-        )),
-        _ => e,
     }
 }
 
@@ -309,31 +292,5 @@ mod tests {
         p.adopt_legacy(name("work"), LEGACY_KEY).unwrap();
         assert_eq!(entry(&p, &name("work")), "api-key");
         assert_eq!(entry(&p, &name("home")), "home/api-key");
-    }
-
-    #[test]
-    fn an_unadopted_earlier_key_counts_as_another_profiles_key() {
-        let name = |s: &str| ProfileName::parse(s).unwrap();
-        let dir = tmp("others");
-        let store = Store::with_vault(Vault::new(MemoryKeys::new(), &dir));
-        let mut p = Profiles::new();
-        p.add(name("home"));
-        store
-            .set_key("home/api-key", &Secret::new("synthetic-key-0001"))
-            .unwrap();
-        assert!(!store.other_keys_kept(&p, &name("home")).unwrap());
-        store
-            .set_key(LEGACY_KEY, &Secret::new("synthetic-key-0002"))
-            .unwrap();
-        // Not adopted yet: it is kept for `profiles adopt`.
-        assert!(store.other_keys_kept(&p, &name("home")).unwrap());
-        // Adopted by `work`: it is work's key, another profile's.
-        p.adopt_legacy(name("work"), LEGACY_KEY).unwrap();
-        assert!(store.other_keys_kept(&p, &name("home")).unwrap());
-        // For `work` itself, only home's key counts.
-        assert!(store.other_keys_kept(&p, &name("work")).unwrap());
-        store.delete_key("home/api-key").unwrap();
-        assert!(!store.other_keys_kept(&p, &name("work")).unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

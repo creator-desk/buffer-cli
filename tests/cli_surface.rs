@@ -564,6 +564,8 @@ fn with_no_profile_configured_the_remedy_is_profiles_add() {
             .contains("bfr profiles add"),
         "{e}"
     );
+    // After an upgrade the way in is `adopt`.
+    assert!(e.to_string().contains("bfr profiles adopt"), "{e}");
 }
 
 #[test]
@@ -976,4 +978,81 @@ fn commands_shown_in_help_name_a_profile() {
             );
         }
     }
+}
+
+/// A key no profile points to, left where a `profiles rename` stopped after
+/// moving it, outlives another profile's `--forget`, and the rename still
+/// finishes. So does a file that does not decrypt.
+#[test]
+fn logout_forget_keeps_a_key_a_stopped_rename_left() {
+    let dir = tmp();
+    let vault = dir.join("bfr").join("vault");
+    let store = || bfr::store::Store::test_at(vault.clone());
+    let key = pk_cli_secrets::Secret::new("synthetic-key-0002");
+    let forget = |name: &str| -> Value {
+        let out = bare_in(&dir)
+            .args(["--profile", name, "auth", "logout", "--forget", "--json"])
+            .assert()
+            .success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+    stored_key(&dir);
+    bare_in(&dir)
+        .args(["profiles", "add", "home"])
+        .assert()
+        .success();
+    // `rename home brand2` moved the key; the config still says `home`.
+    store().set_key("brand2/api-key", &key).unwrap();
+
+    let v = forget("work");
+    assert_eq!(
+        (&v["removed"], &v["vault_kept"]),
+        (&true.into(), &true.into())
+    );
+    assert!(!store().has_key("work/api-key").unwrap());
+    assert_eq!(
+        store().key("brand2/api-key").unwrap().unwrap().expose(),
+        "synthetic-key-0002"
+    );
+    bare_in(&dir)
+        .args(["profiles", "rename", "home", "brand2"])
+        .assert()
+        .success();
+    let out = bare_in(&dir)
+        .args(["--profile", "brand2", "auth", "status", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["authenticated"], true);
+
+    let damaged = vault.join("damaged.pkv");
+    std::fs::write(&damaged, "x").unwrap();
+    assert_eq!(forget("brand2")["vault_kept"], true);
+    assert!(damaged.exists());
+    std::fs::remove_file(&damaged).unwrap();
+    assert_eq!(forget("brand2")["vault_kept"], false);
+}
+
+/// With the vault's key lost, the remedy names the vault's directory, and
+/// following it works.
+#[test]
+fn a_lost_vault_key_names_a_way_out_that_works() {
+    let dir = tmp();
+    let vault = dir.join("bfr").join("vault");
+    stored_key(&dir);
+    std::fs::remove_dir_all(dir.join("bfr").join("test-keys")).unwrap();
+    let out = bfr_in(&dir).args(["account", "--json"]).assert().failure();
+    let e = error_of(&out);
+    let remedy = e["error"]["remedy"].as_str().unwrap_or_default();
+    assert!(remedy.contains(&vault.display().to_string()), "{e}");
+    assert!(
+        remedy.contains("bfr --profile work auth logout --forget"),
+        "{e}"
+    );
+    std::fs::rename(&vault, dir.join("aside")).unwrap();
+    bfr_in(&dir)
+        .args(["auth", "logout", "--forget"])
+        .assert()
+        .success();
+    stored_key(&dir);
 }

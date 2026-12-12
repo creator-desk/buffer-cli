@@ -41,11 +41,9 @@ with a mutation asks first.
 
 `bfr --profile <NAME> auth logout` removes that profile's key from this
 machine; `--forget` also removes its settings, and the vault's key once the
-vault holds no other key. It counts the keys of the profiles there are and
-one waiting for `profiles adopt`. A key under a name no profile has, left by
-a `profiles rename` that stopped partway or by a profile missing from the
-config, is not counted and goes with the vault: finish the rename first. `bfr profiles remove <NAME>` removes the profile
-with its key, settings and history. A key is revoked at Buffer under
+vault is empty, whoever the keys in it belong to.
+`bfr profiles remove <NAME>` removes the profile with its key, settings
+and history. A key is revoked at Buffer under
 Settings, API (https://publish.buffer.com/settings/api).
 
 ## Reporting

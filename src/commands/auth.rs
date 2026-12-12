@@ -245,18 +245,15 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
 #[derive(Debug, Default, PartialEq)]
 struct SignedOut {
     removed: bool,
-    cleared: usize,
     vault_kept: bool,
 }
 
 /// Remove the key in `entry`, the profile's when the command started; with
-/// `forget` its settings too, and the vault (its keychain key and any entry
-/// that does not decrypt) once it holds no other key
-/// ([`store::Store::other_keys_kept`] says what it counts). One step under
-/// the config's lock, so a profile replaced meanwhile is refused with
-/// nothing removed, and one added or adopted meanwhile is seen. It looks at
-/// entry files and deletes the keychain item without reading it: nothing
-/// raises a dialog while the lock is held.
+/// `forget` its settings too, and the vault's keychain key once no entry is
+/// left ([`store::Store::clear_if_empty`]). One step under the config's
+/// lock, so a profile replaced meanwhile is refused with nothing removed. It
+/// looks at entry files and deletes the keychain item without reading it:
+/// nothing raises a dialog while the lock is held.
 fn sign_out(
     ctx: &Ctx,
     store: &store::Store,
@@ -277,11 +274,9 @@ fn sign_out(
         ctx.still_here(cfg, Some(entry))?;
         let removed = store.delete_key(entry)?;
         cfg.set_settings(name, &Settings::default())?;
-        let vault_kept = store.other_keys_kept(&cfg.profiles, name)?;
         Ok(SignedOut {
             removed,
-            cleared: if vault_kept { 0 } else { store.clear()? },
-            vault_kept,
+            vault_kept: !store.clear_if_empty()?,
         })
     })
 }
@@ -291,7 +286,6 @@ fn logout(ctx: &Ctx, forget: bool) -> Result<(), CliError> {
     let entry = ctx.key_entry(&ctx.config()?)?;
     let SignedOut {
         removed,
-        cleared,
         vault_kept,
     } = sign_out(ctx, &ctx.store()?, &entry, forget)?;
     output::emit(
@@ -301,7 +295,8 @@ fn logout(ctx: &Ctx, forget: bool) -> Result<(), CliError> {
             "profile": name.as_str(),
             "removed": removed,
             "forgot": forget,
-            "entries_cleared": cleared,
+            // Only an empty vault is cleared; kept for scripts that read it.
+            "entries_cleared": 0,
             "vault_kept": vault_kept,
         }),
         |_| {

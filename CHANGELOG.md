@@ -68,11 +68,12 @@ was sent.
 ### Changed
 
 - `auth logout --forget` removes that profile's key and settings. It
-  removes the vault's key only when the vault holds no other key: none of
-  another profile, and no key from before profiles still waiting for
-  `profiles adopt`. Before, it cleared the whole vault and config. A key
-  under a name no profile has, as after a `profiles rename` that stopped
-  partway, is not counted yet: finish the rename first.
+  removes the vault's key only when the vault is then empty, so any other
+  key is kept: another profile's, one still waiting for `profiles adopt`,
+  or one a stopped `profiles rename` left. Before, it cleared the whole
+  vault and config.
+- To start over with a damaged vault, move `~/.config/bfr/vault` aside and
+  sign in again. The errors name the directory.
 - `posts create` checks the profile and the history again, and writes its
   record, in one locked step just before it creates the post. A profile
   renamed or removed during the upload stops it with exit 2 and no post. So
@@ -92,7 +93,7 @@ was sent.
   while they ran.
 - A `profiles rename` or `remove` that stops partway finishes when it is
   run again.
-- cli-common v0.50.0, up from v0.46.0.
+- cli-common v0.51.0, up from v0.46.0.
 
 ### Rolling back to 0.1.x
 

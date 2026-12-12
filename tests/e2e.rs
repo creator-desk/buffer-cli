@@ -141,7 +141,38 @@ fn login_checks_the_key_and_picks_the_one_organization() {
     assert_eq!(status["authenticated"], true);
     assert_eq!(status["session_valid"], true);
     assert_eq!(status["account"], ORG);
+    assert_eq!(status["organization_reached"], true);
     assert_eq!(status["key_source"], "keychain");
+}
+
+/// The config names an organization of another account than the key's, as
+/// after a rollback: the check says so, and signing in again settles it.
+#[test]
+fn a_check_says_when_the_key_does_not_reach_the_organization() {
+    let w = World::new();
+    let check = || {
+        let out = w.bfr().args(["auth", "status", "--check"]).assert();
+        String::from_utf8_lossy(&out.success().get_output().stdout).to_string()
+    };
+    assert!(!check().contains("Mismatch"));
+    let other = "000000000000000000000b09";
+    w.json(&["config", "set", "organization", other]);
+    let status = w.json(&["auth", "status", "--check"]);
+    assert_eq!(status["account"], other);
+    assert_eq!(status["organizations"], serde_json::json!([ORG]));
+    assert_eq!(status["organization_reached"], false);
+    let text = check();
+    assert!(text.contains("Mismatch"), "{text}");
+    assert!(
+        text.contains("`bfr --profile work auth login --overwrite`"),
+        "{text}"
+    );
+    w.bfr()
+        .args(["auth", "login", "--overwrite", "--stdin"])
+        .write_stdin(KEY)
+        .assert()
+        .success();
+    assert!(!check().contains("Mismatch"));
 }
 
 #[test]
@@ -926,13 +957,21 @@ fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
     let home = w.dir.join("shell-home");
     std::fs::create_dir_all(home.join(".config")).unwrap();
     std::os::unix::fs::symlink(&dir, home.join(".config/bfr")).unwrap();
-    let sh = |script: &str| {
-        std::process::Command::new("sh")
+    // An empty environment: a `bfr` in a block would find neither an
+    // installed binary nor the real home.
+    let sh = |script: &str| -> Result<(), String> {
+        let out = std::process::Command::new("/bin/sh")
             .args(["-c", script])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
             .env("HOME", &home)
-            .status()
-            .unwrap()
-            .success()
+            .output()
+            .unwrap();
+        if out.status.success() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&out.stderr);
+        Err(format!("{}: {said}\n{script}", out.status))
     };
     let files = || {
         let mut all: Vec<_> = std::fs::read_dir(&dir)
@@ -946,9 +985,9 @@ fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
     };
     // Each block works once; run again, it stops and changes nothing.
     let run = |script: &str| {
-        assert!(sh(script), "{script}");
+        sh(script).unwrap_or_else(|e| panic!("{e}"));
         let after = files();
-        assert!(!sh(script), "ran twice: {script}");
+        assert!(sh(script).is_err(), "ran twice: {script}");
         assert_eq!(files(), after, "{script}");
     };
     run(&back);
@@ -959,7 +998,7 @@ fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
     // more does not undo that.
     let by_0_1 = r#"{"organization": "000000000000000000000b09"}"#;
     std::fs::write(dir.join("config.json"), by_0_1).unwrap();
-    assert!(!sh(&back));
+    assert!(sh(&back).is_err());
     assert_eq!(read("config.json"), by_0_1);
 
     run(&again);
@@ -991,6 +1030,20 @@ fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
     assert_eq!(read("config.json").trim(), "{}");
     run(&again);
     assert_eq!(read("config.json"), of_0_2);
+    assert_eq!(read("config.json.pre-profiles").trim(), "{}");
+
+    // A config with profiles is never kept as 0.1's, and one 0.1 removed
+    // does not stop the way back.
+    for left in [Some(of_0_2.as_str()), None] {
+        run(&back);
+        match left {
+            Some(text) => std::fs::write(dir.join("config.json"), text).unwrap(),
+            None => std::fs::remove_file(dir.join("config.json")).unwrap(),
+        }
+        run(&again);
+        assert_eq!(read("config.json"), of_0_2);
+        assert_eq!(read("config.json.pre-profiles").trim(), "{}");
+    }
 }
 
 #[test]

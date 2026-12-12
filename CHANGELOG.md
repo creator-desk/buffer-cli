@@ -64,6 +64,9 @@ was sent.
   `auth set-credential` report `profile`. `auth logout` reports `profile`
   and `vault_kept`: whether the vault's key was left in place, which it
   always is without `--forget`.
+- `auth status --check` says when the key does not reach the profile's
+  organization: `organization_reached` in the JSON, a `Mismatch` line in the
+  text.
 - Messages that name a command include the run's profile.
 
 ### Changed
@@ -128,13 +131,17 @@ To go back:
    rollback, move it away first. With no `config.json.pre-profiles`, 0.1.x
    had no organization set or its account was forgotten, and it starts with
    no settings.
-3. 0.1.x uses the vault entry `api-key` and `history.json`, which the
-   adopted profile shares, so a key that profile changed on 0.2.0 is the one
-   0.1.x finds. If there is no adopted profile, or it was removed or signed
-   out, run `bfr auth login`.
+3. Before anything else, run `bfr auth status --check --json`, and check that
+   `organizations` (what the key reaches) lists `account` (what the config
+   names). 0.1.x uses the vault entry `api-key` and `history.json`, which the
+   adopted profile shares, so it finds the key that profile stored last, and
+   the restored config may name an earlier account's organization. A post to
+   a channel given by its id goes to the key's account, whatever the config
+   says. If they do not match, or no key is stored, run `bfr auth login
+   --overwrite`.
 4. An organization set on 0.2.0 by `auth login`, `config set` or `config
-   unset`, or looked up by another command, is not in the restored file: run
-   `bfr config set organization <ID>` again if it differs.
+   unset`, or looked up by another command, is not in the restored file. If
+   the key reaches several, run `bfr config set organization <ID>` again.
 
 0.1.x does not see the keys and histories of profiles added on 0.2.0, and
 leaves them as they are. Never run `bfr auth logout --forget` on 0.1.x: it
@@ -147,21 +154,26 @@ other `bfr` command, run:
 
 ```sh
 test -e ~/.config/bfr/config.json.profiles &&
-  cp ~/.config/bfr/config.json ~/.config/bfr/config.json.pre-profiles &&
+  if test -e ~/.config/bfr/config.json &&
+    ! grep -q '"profiles"' ~/.config/bfr/config.json; then
+    cp ~/.config/bfr/config.json ~/.config/bfr/config.json.pre-profiles
+  fi &&
   mv ~/.config/bfr/config.json.profiles ~/.config/bfr/config.json
 ```
 
 It stops without changing anything when there is no `config.json.profiles`,
 so running it twice is safe. The `cp` keeps what 0.1.x last wrote for another
-rollback. The `mv` brings back every profile, the adopted one still marked
+rollback, and never a config with `profiles`, which 0.1.x did not write. The `mv` brings back every profile, the adopted one still marked
 as such, so do not run `profiles adopt` again. Each finds its own key and
 post history, and the adopted one has what 0.1.x posted meanwhile.
 
-An organization set on 0.1.x by `auth login`, `config set` or `config unset`
-is not in the file. If 0.1.x signed in to another account, or signed out, run
-`bfr --profile <NAME> auth login --overwrite` for the adopted profile. If only
-the organization changed, run `bfr --profile <NAME> config set organization
-<ID>`.
+Then, before anything else, run `bfr --profile <NAME> auth status --check` for
+the adopted profile. Its key is the one 0.1.x stored last, and its settings
+are from before the rollback, so they can belong to two accounts. On a
+`Mismatch` line, or with no key stored, run `bfr --profile <NAME> auth login
+--overwrite`. An organization set on 0.1.x by `auth login`, `config set` or
+`config unset` is not in the file either: if the key reaches several, run `bfr
+--profile <NAME> config set organization <ID>` again.
 
 ## 0.1.0
 

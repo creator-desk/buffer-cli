@@ -194,11 +194,16 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
         match buffer::account(&client) {
             Ok(account) => {
                 v["session_valid"] = true.into();
-                v["organizations"] = buffer::organizations(&account)
+                let reached: Vec<Value> = buffer::organizations(&account)
                     .iter()
                     .map(|o| o["id"].clone())
-                    .collect::<Vec<Value>>()
-                    .into();
+                    .collect();
+                // The config can name another account's organization, as
+                // after a rollback: the key decides where a post goes.
+                if let Some(org) = v["account"].as_str() {
+                    v["organization_reached"] = reached.iter().any(|id| id == org).into();
+                }
+                v["organizations"] = reached.into();
             }
             Err(e) if e.is_auth() => {
                 v["session_valid"] = false.into();
@@ -229,6 +234,14 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
                 } else {
                     "refuses the key"
                 }
+            );
+        }
+        if v["organization_reached"] == false {
+            let bfr = crate::bfr();
+            println!(
+                "Mismatch:      the key does not reach that organization. Sign in to its \
+                 account again with `{bfr} auth login --overwrite`, or pick one the key \
+                 reaches: `{bfr} account`, then `{bfr} config set organization <ID>`"
             );
         }
         if v["authenticated"] != true {

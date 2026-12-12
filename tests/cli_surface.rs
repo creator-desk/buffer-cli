@@ -1060,3 +1060,19 @@ fn a_lost_vault_key_names_a_way_out_that_works() {
         .success();
     stored_key(&dir);
 }
+
+/// Without `--forget` the vault's key always stays, and the JSON says so.
+#[test]
+fn a_plain_logout_reports_the_vault_kept() {
+    let dir = tmp();
+    stored_key(&dir);
+    let out = bfr_in(&dir)
+        .args(["auth", "logout", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["removed"], true);
+    assert_eq!(v["forgot"], false);
+    assert_eq!(v["vault_kept"], true);
+    assert!(dir.join("bfr").join("test-keys").exists());
+}

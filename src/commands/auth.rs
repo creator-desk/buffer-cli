@@ -242,9 +242,10 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
 }
 
 /// What [`sign_out`] removed.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct SignedOut {
     removed: bool,
+    /// The vault's key was left in place: always, without `--forget`.
     vault_kept: bool,
 }
 
@@ -266,7 +267,7 @@ fn sign_out(
             ctx.still_here(cfg, Some(entry))?;
             Ok(SignedOut {
                 removed: store.delete_key(entry)?,
-                ..SignedOut::default()
+                vault_kept: true,
             })
         });
     }
@@ -295,7 +296,7 @@ fn logout(ctx: &Ctx, forget: bool) -> Result<(), CliError> {
             "profile": name.as_str(),
             "removed": removed,
             "forgot": forget,
-            // Only an empty vault is cleared; kept for scripts that read it.
+            // Always 0, as only an empty vault is cleared. 0.1 had the field.
             "entries_cleared": 0,
             "vault_kept": vault_kept,
         }),

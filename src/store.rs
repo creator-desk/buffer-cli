@@ -285,6 +285,38 @@ mod tests {
     }
 
     #[test]
+    fn put_back_undoes_only_its_own_write() {
+        let dir = tmp("put-back");
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), &dir));
+        let e = "work/api-key";
+        let [before, wrote, other] = ["before", "wrote", "other"].map(Secret::new);
+        let held = || store.key(e).unwrap().map(|k| k.expose().to_string());
+
+        // There was no key: the new one goes.
+        store.set_key(e, &wrote).unwrap();
+        store.put_back(e, &wrote, None).unwrap();
+        assert_eq!(held(), None);
+
+        // There was one: it returns.
+        store.set_key(e, &wrote).unwrap();
+        store.put_back(e, &wrote, Some(&before)).unwrap();
+        assert_eq!(held().as_deref(), Some("before"));
+
+        // Another run stored its key meanwhile: it stays.
+        for previous in [None, Some(&before)] {
+            store.set_key(e, &other).unwrap();
+            store.put_back(e, &wrote, previous).unwrap();
+            assert_eq!(held().as_deref(), Some("other"));
+        }
+
+        // Another run signed out meanwhile: nothing returns.
+        store.delete_key(e).unwrap();
+        store.put_back(e, &wrote, Some(&before)).unwrap();
+        assert_eq!(held(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_adopted_profile_keeps_the_earlier_entry_and_others_get_their_own() {
         let name = |s: &str| ProfileName::parse(s).unwrap();
         let mut p = Profiles::new();

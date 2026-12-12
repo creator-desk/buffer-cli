@@ -62,7 +62,8 @@ was sent.
 - The duplicate-post history is per profile: `history-<profile>.json`.
 - `auth status`, `auth login` (with or without `--no-verify`) and
   `auth set-credential` report `profile`. `auth logout` reports `profile`
-  and `vault_kept`.
+  and `vault_kept`: whether the vault's key was left in place, which it
+  always is without `--forget`.
 - Messages that name a command include the run's profile.
 
 ### Changed
@@ -72,8 +73,11 @@ was sent.
   key is kept: another profile's, one still waiting for `profiles adopt`,
   or one a stopped `profiles rename` left. Before, it cleared the whole
   vault and config.
-- To start over with a damaged vault, move `~/.config/bfr/vault` aside and
-  sign in again. The errors name the directory.
+- `entries_cleared` in the JSON of `auth logout` is now always 0, as only an
+  empty vault is cleared. It stays for compatibility; read `vault_kept`.
+- To start over with a damaged vault, move `~/.config/bfr/vault` aside, run
+  `bfr --profile <NAME> auth logout --forget`, then sign in to each profile
+  again with `auth login`. The errors name the directory.
 - `posts create` checks the profile and the history again, and writes its
   record, in one locked step just before it creates the post. A profile
   renamed or removed during the upload stops it with exit 2 and no post. So
@@ -97,25 +101,36 @@ was sent.
 
 ### Rolling back to 0.1.x
 
-A 0.2.0 config is not one 0.1.x can use safely. 0.1.x reads only the
-top-level `organization`. Before 0.2.0 replaces a config 0.1.x wrote, it
-copies it to `config.json.pre-profiles` beside it. There is one copy, always
-of the newest such config: going back, changing a setting and upgrading
-again replaces it. `auth logout --forget` and `profiles remove` of the
-adopted profile remove the copy with the account. To go back:
+0.1.x reads only the top-level `organization`, and its next config write
+drops the `profiles` section: every profile's settings. So save the 0.2.0
+config first. Before 0.2.0 replaces a config 0.1.x wrote, it copies it to
+`config.json.pre-profiles` beside it, always the newest such config.
+`auth logout --forget` and `profiles remove` of the adopted profile remove
+that copy with the account.
 
-1. Install 0.1.x.
-2. Restore that copy over `~/.config/bfr/config.json`. If there is no copy,
-   0.1.x had no organization set, or its account was forgotten, and the file
-   works as it is.
-3. Keep using the key from before profiles: the vault entry `api-key` is
-   untouched. 0.1.x ignores `profiles`, so keys of profiles added since
-   (`<profile>/api-key`) and their `history-<profile>.json` files are out of
-   its reach.
+To go back:
 
-Do not run `auth login`, `config set` or `auth logout --forget` on 0.1.x
-before returning to 0.2.0. 0.1.x writes the config without `profiles`, and
-`--forget` clears the whole vault, every profile's key included.
+1. `cd ~/.config/bfr && cp config.json config.json.profiles`
+2. `cp config.json.pre-profiles config.json`. If there is no such copy,
+   0.1.x had no organization set or its account was forgotten:
+   `echo '{}' > config.json`.
+3. Install 0.1.x. It uses the key and post history from before profiles
+   (the vault entry `api-key` and `history.json`), which the adopted
+   profile shares. It does not see the other profiles' keys and histories,
+   and leaves them as they are.
+
+Never run `auth logout --forget` on 0.1.x: it clears the whole vault, every
+profile's key included.
+
+To return to 0.2.0 with the profiles as they were:
+
+1. Install 0.2.0. Before running it, `cd ~/.config/bfr` and keep what 0.1.x
+   last wrote: `cp config.json config.json.pre-profiles`.
+2. `cp config.json.profiles config.json && rm config.json.profiles`
+3. `bfr --profile <NAME> auth status --check` for each profile. If you
+   signed in to another account or changed the organization on 0.1.x, sign
+   the adopted profile in again with `auth login --overwrite`, or run
+   `config set organization <ID>`: its saved settings are the older ones.
 
 ## 0.1.0
 

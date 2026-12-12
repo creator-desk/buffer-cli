@@ -805,19 +805,22 @@ fn a_login_that_cannot_record_the_account_keeps_the_earlier_key() {
     assert_eq!(stored().as_deref(), Some(KEY));
 }
 
-#[test]
-fn the_adopted_profile_keeps_the_earlier_history_for_its_duplicate_guard() {
-    // What bfr 0.1 left: the key in the vault entry `api-key`, the
-    // organization at the top level, and history.json with a sent video.
+/// What bfr 0.1 left: the key in the vault entry `api-key` (unless signed
+/// out), the organization at the top level, and history.json with `video`
+/// sent to the TikTok channel.
+fn world_of_0_1(signed_in: bool) -> (World, String, String) {
     let w = World {
         dir: tmp(),
         stub: Stub::start(),
     };
     let (video, caption) = w.media();
     let bfr_dir = w.dir.join("bfr");
-    bfr::store::Store::test_at(bfr_dir.join("vault"))
-        .set_key("api-key", &pk_cli_secrets::Secret::new(KEY))
-        .unwrap();
+    std::fs::create_dir_all(&bfr_dir).unwrap();
+    if signed_in {
+        bfr::store::Store::test_at(bfr_dir.join("vault"))
+            .set_key("api-key", &pk_cli_secrets::Secret::new(KEY))
+            .unwrap();
+    }
     std::fs::write(
         bfr_dir.join("config.json"),
         format!(r#"{{"organization": "{ORG}"}}"#),
@@ -837,36 +840,104 @@ fn the_adopted_profile_keeps_the_earlier_history_for_its_duplicate_guard() {
         .unwrap(),
     )
     .unwrap();
+    (w, video, caption)
+}
+
+impl World {
+    /// `work` refuses to post the video 0.1 sent, and sends nothing.
+    fn refuses_a_repeat(&self, video: &str, caption: &str) {
+        let e = self.fails(&create_args(video, caption), 2);
+        assert!(
+            e["error"]["message"].as_str().unwrap().contains(POST),
+            "{e}"
+        );
+        assert!(self.stub.uploads().is_empty(), "nothing was uploaded");
+        assert!(self.stub.ops("CreatePost").is_empty());
+    }
+
+    fn sign_in(&self, name: &str) {
+        self.as_profile(name)
+            .args(["auth", "login", "--stdin"])
+            .write_stdin(KEY)
+            .assert()
+            .success();
+    }
+}
+
+#[test]
+fn the_adopted_profile_keeps_the_earlier_history_for_its_duplicate_guard() {
+    let (w, video, caption) = world_of_0_1(true);
     w.bare()
         .args(["profiles", "adopt", "work"])
         .assert()
         .success();
-
-    // The same video to the same channel is refused, from history.json.
-    let e = w.fails(
-        &[
-            "posts",
-            "create",
-            "--channel",
-            "tiktok",
-            "--video",
-            &video,
-            "--caption-file",
-            &caption,
-            "--force",
-        ],
-        2,
-    );
-    assert!(
-        e["error"]["message"].as_str().unwrap().contains(POST),
-        "{e}"
-    );
-    assert!(w.stub.uploads().is_empty(), "nothing was uploaded");
-    assert!(w.stub.ops("CreatePost").is_empty());
+    w.refuses_a_repeat(&video, &caption);
     // ...and the post is found by its file.
     let got = w.json(&["posts", "get", "--video", &video]);
     assert_eq!(got["id"], POST);
-    assert!(!bfr_dir.join("history-work.json").exists());
+    assert!(!w.dir.join("bfr/history-work.json").exists());
+}
+
+/// Signed out of 0.1 before the upgrade: the history alone is adopted, and
+/// guards the profile once it signs in.
+#[test]
+fn a_post_history_without_a_key_is_adopted() {
+    let (w, video, caption) = world_of_0_1(false);
+    w.bare()
+        .args(["profiles", "adopt", "work"])
+        .assert()
+        .success();
+    w.sign_in("work");
+    w.refuses_a_repeat(&video, &caption);
+}
+
+/// The CHANGELOG's "Rolling back to 0.1.x", step by step, and the way back.
+#[test]
+fn the_profiles_come_back_after_a_rollback() {
+    let (w, video, caption) = world_of_0_1(true);
+    let path = |name: &str| w.dir.join("bfr").join(name);
+    let cp = |from: &str, to: &str| {
+        std::fs::copy(path(from), path(to)).unwrap();
+    };
+    let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
+    let earlier = read("config.json");
+    for args in [["profiles", "adopt", "work"], ["profiles", "add", "home"]] {
+        w.bare().args(args).assert().success();
+    }
+    w.sign_in("home");
+    w.json(&["config", "set", "organization", ORG]);
+    let profiles = read("config.json");
+
+    // Going back.
+    cp("config.json", "config.json.profiles");
+    cp("config.json.pre-profiles", "config.json");
+    assert_eq!(read("config.json"), earlier);
+    // 0.1 writes its one setting, and no `profiles`.
+    let by_0_1 = r#"{"organization": "000000000000000000000b09"}"#;
+    std::fs::write(path("config.json"), by_0_1).unwrap();
+
+    // Returning.
+    cp("config.json", "config.json.pre-profiles");
+    cp("config.json.profiles", "config.json");
+    std::fs::remove_file(path("config.json.profiles")).unwrap();
+    assert_eq!(read("config.json"), profiles);
+    for name in ["work", "home"] {
+        let out = w
+            .as_profile(name)
+            .args(["auth", "status", "--check", "--json"])
+            .assert()
+            .success();
+        let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(v["authenticated"], true, "{name}: {v}");
+        w.as_profile(name)
+            .args(["channels", "list"])
+            .assert()
+            .success();
+    }
+    w.refuses_a_repeat(&video, &caption);
+    // A later write leaves the copy: it is what 0.1 last had.
+    w.json(&["config", "set", "organization", ORG]);
+    assert_eq!(read("config.json.pre-profiles"), by_0_1);
 }
 
 #[test]

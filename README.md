@@ -64,7 +64,10 @@ refuses one from the profile's own history; `--again` posts it. `history.json`
 counts too while no profile has adopted it. To give the profile its history
 back:
 
-1. `bfr profiles add work`, if `work` is not there, and sign in again.
+1. `bfr profiles add work`, if `work` is not there, and sign in again. For
+   the profile that had adopted the sign-in from before profiles, run `bfr
+   profiles adopt work` instead: that gives it its key and `history.json`
+   back, with no new sign-in, and it is done.
 2. `bfr profiles leftovers` lists the earlier storage name, say
    `work.0123456789abcdef`.
 3. `bfr --profile work posts recover work.0123456789abcdef` adds the records
@@ -74,9 +77,10 @@ back:
    earlier history and key. Do this last: before step 3 it deletes the only
    record of those posts.
 
-For `history.json`, `bfr profiles adopt <NAME>` is the way when the profile is
-not there yet, and `posts recover history.json` when it is. A history or a
-profile that does not read is named on stderr, and the others still count.
+If the profile that had adopted the earlier sign-in was added again instead,
+`bfr --profile work posts recover history.json` takes that history over. A
+history or a profile that does not read is named on stderr, and the others
+still count.
 
 ## Sign in
 

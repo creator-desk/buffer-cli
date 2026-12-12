@@ -1324,6 +1324,25 @@ fn the_adopted_profile_keeps_the_earlier_history_for_its_duplicate_guard() {
     assert_eq!(w.history_files(), ["history.json"]);
 }
 
+/// The README's "A lost config" for the profile that had adopted the sign-in
+/// from before profiles: `adopt` gives it its key and history back.
+#[test]
+fn a_lost_config_gives_the_adopted_key_and_history_back_with_adopt() {
+    let (w, video, caption) = world_of_0_1(true);
+    let adopt = || {
+        w.bare()
+            .args(["profiles", "adopt", "work"])
+            .assert()
+            .success();
+    };
+    adopt();
+    std::fs::remove_file(w.dir.join("bfr/config.json")).unwrap();
+    adopt();
+    w.refuses_a_repeat(&video, &caption);
+    assert_eq!(w.json(&["posts", "get", "--video", &video])["id"], POST);
+    assert_eq!(w.history_files(), ["history.json"]);
+}
+
 /// Signed out of 0.1 before the upgrade: the history alone is adopted, and
 /// guards the profile once it signs in.
 #[test]

@@ -27,7 +27,10 @@ pub fn run(ctx: &Ctx, cmd: &ProfilesCommand) -> Result<(), CliError> {
     let host = Host::new(&ctx.store_cfg, ctx.store()?, ctx.common.quiet);
     command::run(cmd, &host, &ctx.common)?;
     if let ProfilesCommand::Add { name } = cmd {
-        if let Some(note) = host.unadopted(name)? {
+        for note in [host.unadopted(name)?, host.ownerless(name)?]
+            .into_iter()
+            .flatten()
+        {
             ctx.note(note);
         }
     }
@@ -66,18 +69,11 @@ impl<'a> Host<'a> {
     /// those a removal stopped partway set aside.
     fn kept_histories(&self) -> Result<Vec<(StorageName, PathBuf)>, CliError> {
         let dir = self.history_dir()?;
-        let files = match std::fs::read_dir(&dir) {
-            Ok(files) => files,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(io(&dir)(e)),
-        };
         let mut kept = Vec::new();
-        for file in files {
-            let path = file.map_err(io(&dir))?.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let name = name.strip_suffix(ASIDE).unwrap_or(name);
+        for file in history::names_beside(&self.config.path()?)? {
+            let name = file.strip_suffix(ASIDE).unwrap_or(&file);
             if let Some(storage) = history::storage_of(name) {
-                kept.push((storage, path));
+                kept.push((storage, dir.join(&file)));
             }
         }
         Ok(kept)
@@ -106,6 +102,22 @@ impl<'a> Host<'a> {
              profiles remove {added}`, then `{BIN} profiles adopt {added}`: without it, `{added}` \
              does not know which videos were already posted."
         )))
+    }
+
+    /// What to say after `profiles add <added>` while a post history is kept
+    /// under a storage name no profile has, as after a config was lost.
+    fn ownerless(&self, added: &str) -> Result<Option<String>, CliError> {
+        let profiles = self.config.load::<Config>()?.profiles;
+        let kept = history::ownerless(&self.config.path()?, &profiles)?;
+        let kept: Vec<String> = kept.iter().map(|(s, _)| format!("`{s}`")).collect();
+        Ok((!kept.is_empty()).then(|| {
+            format!(
+                "No profile of this config has the post history kept under {}. If `{added}` is \
+                 that same Buffer account, it does not know which videos were already posted: the \
+                 README's \"A lost config\" puts the history back.",
+                kept.join(", ")
+            )
+        }))
     }
 
     /// The post history from before profiles.
@@ -423,6 +435,25 @@ mod tests {
         assert!(!store.has_key("api-key").unwrap() && !adopted.1.exists());
         assert!(!dir.join("history.json.removed").exists());
         assert!(config.load::<Config>().unwrap().organization.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The profile leaves the config before the lock is released, so a login
+    /// waiting for it finds the profile gone.
+    #[test]
+    fn a_remove_drops_the_profile_while_it_holds_the_lock() {
+        let dir = tmp("locked");
+        let (config, store) = (config_in(&dir), store_in(&dir));
+        let host = Host::new(&config, store.clone(), true);
+        add(&host, "home").unwrap();
+        let gone = host.load().unwrap().stored(&name("home")).unwrap();
+        let held = std::cell::Cell::new(false);
+        host.remove_data(&gone, &|| {
+            held.set(store.lock().try_hold(|| Ok(()))?.is_none());
+            Ok(())
+        })
+        .unwrap();
+        assert!(held.get());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

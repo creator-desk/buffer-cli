@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use pk_cli_config::profile::StorageName;
 use pk_cli_core::transport::Transport;
 use pk_cli_core::{confirm, output, CliError};
 use serde_json::{json, Value};
@@ -104,7 +105,6 @@ fn due_at(at: Option<&str>, now: i64) -> Result<Option<String>, CliError> {
 }
 
 fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
-    let bfr = crate::bfr();
     // Everything that can be checked here is checked before the keychain or
     // the network.
     let cfg = ctx.config()?;
@@ -157,6 +157,9 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
         if let Some(r) = history.find(&sha, Some(&channel_id))? {
             return Err(sent_before(&r, &a.video));
         }
+    }
+    if !a.again {
+        warn_of_an_earlier_record(ctx, &sha, &channel_id);
     }
     let tiktok = tiktok_flags.then(|| {
         let mut t = json!({});
@@ -277,11 +280,37 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
             None => println!("Buffer publishes it from the queue."),
         }
         println!(
-            "`{bfr} posts get {}` shows its status and, once sent, its link.",
+            "`{} posts get {}` shows its status and, once sent, its link.",
+            crate::bfr(),
             v["id"].as_str().unwrap_or("")
         );
     });
     Ok(())
+}
+
+/// Say so when a history no profile of this config has any more (the config
+/// was lost or made anew) holds this very post. It may be another account's,
+/// so it is not refused.
+fn warn_of_an_earlier_record(ctx: &Ctx, sha256: &str, channel_id: &str) {
+    let found = || -> Result<Option<(StorageName, Record)>, CliError> {
+        let path = ctx.store_cfg.path()?;
+        for (storage, history) in history::ownerless(&path, &ctx.config()?.profiles)? {
+            // One that does not read says nothing about this video.
+            if let Ok(Some(record)) = history.find(sha256, Some(channel_id)) {
+                return Ok(Some((storage, record)));
+            }
+        }
+        Ok(None)
+    };
+    // A look that fails must not stop the post.
+    if let Ok(Some((storage, record))) = found() {
+        ctx.note(format!(
+            "warning: this video went to this channel before ({}), as the post history kept \
+             under `{storage}` says, which no profile of this config has. The README's \
+             \"A lost config\" puts it back.",
+            record.created_at
+        ));
+    }
 }
 
 fn sent_before(r: &Record, video: &Path) -> CliError {
@@ -317,7 +346,6 @@ fn wait_ready<T: Transport>(
     org: &str,
     id: &str,
 ) -> Result<(), CliError> {
-    let bfr = crate::bfr();
     let mut wait = Duration::from_secs(5);
     let mut waited = Duration::ZERO;
     while waited < Duration::from_secs(300) {
@@ -348,11 +376,13 @@ fn wait_ready<T: Transport>(
     Err(CliError::Upstream(format!(
         "Buffer was still processing the video after five minutes (asset {id})"
     ))
-    .with_remedy(format!("`{bfr} media get {id}` shows when it is ready")))
+    .with_remedy(format!(
+        "`{} media get {id}` shows when it is ready",
+        crate::bfr()
+    )))
 }
 
 fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
-    let bfr = crate::bfr();
     let cfg = ctx.config()?;
     ctx.chosen_org(&cfg)?;
     if let Some(id) = &a.id {
@@ -428,7 +458,8 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
             record.created_at
         ))
         .with_remedy(format!(
-            "send it again with `{bfr} posts create ... --again`"
+            "send it again with `{} posts create ... --again`",
+            crate::bfr()
         ))),
     }
 }

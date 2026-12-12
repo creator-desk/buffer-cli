@@ -857,6 +857,88 @@ fn a_rename_during_a_post_leaves_its_record_with_the_profile() {
     }
 }
 
+/// The remedy of a post that failed after a rename names the profile as it
+/// is called now, never another account that took its earlier name.
+#[test]
+fn a_remedy_after_a_rename_names_the_profile_it_is_about() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    let (mut rename, mut add) = (w.bare(), w.bare());
+    rename.args(RENAME);
+    add.args(["profiles", "add", "work"]);
+    w.stub.set(|s| {
+        let replace = move || {
+            rename.assert().success();
+            add.assert().success();
+        };
+        s.during = Some(("upload", Box::new(replace)));
+        s.create = "502".into();
+    });
+    let out = w
+        .bfr()
+        .args(create_args(&video, &caption))
+        .arg("--json")
+        .assert()
+        .failure();
+    let e: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let remedy = e["error"]["remedy"].as_str().unwrap();
+    assert!(remedy.contains("bfr --profile brand2 "), "{e}");
+    assert!(!remedy.contains("--profile work"), "{e}");
+}
+
+/// The README's "A lost config": the history and the key are found again by
+/// the storage name `profiles leftovers` lists, and the video is refused.
+#[test]
+fn a_lost_configs_history_is_put_back_by_its_storage_name() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    w.json(&create_args(&video, &caption));
+    let earlier = w.stored("work").storage().to_string();
+    let config = w.dir.join("bfr/config.json");
+    std::fs::remove_file(&config).unwrap();
+
+    let added = w
+        .bare()
+        .args(["profiles", "add", "work"])
+        .assert()
+        .success();
+    let said = String::from_utf8_lossy(&added.get_output().stderr).to_string();
+    assert!(
+        said.contains(&earlier) && said.contains("A lost config"),
+        "{said}"
+    );
+
+    // Signed in again, the post is only warned of.
+    w.sign_in("work");
+    let mut args = create_args(&video, &caption);
+    args.push("--dry-run");
+    let warned = w.bfr().args(&args).assert().success();
+    let said = String::from_utf8_lossy(&warned.get_output().stderr).to_string();
+    assert!(
+        said.contains("warning") && said.contains(&earlier),
+        "{said}"
+    );
+
+    let listed = w
+        .bare()
+        .args(["profiles", "leftovers", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&listed.get_output().stdout).unwrap();
+    assert_eq!(v["leftovers"][0]["storage_name"], earlier, "{v}");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let now = w.stored("work").storage().to_string();
+    std::fs::write(&config, text.replace(&now, &earlier)).unwrap();
+
+    assert_eq!(w.stored_key("work").as_deref(), Some(KEY));
+    let e = w.fails(&create_args(&video, &caption), 2);
+    assert!(
+        e["error"]["message"].as_str().unwrap().contains(POST),
+        "{e}"
+    );
+    assert_eq!(w.stub.ops("CreatePost").len(), 1);
+}
+
 /// A login whose profile was removed and added again while Buffer answered
 /// stores its key for neither; one whose profile was renamed stores it.
 #[test]

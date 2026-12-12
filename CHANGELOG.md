@@ -63,7 +63,14 @@ was sent.
   the earlier one's key or history.
 - `profiles leftovers` (`profile-leftovers/v1`) lists the keys and histories
   kept under a storage name no profile has; `--remove <STORAGE_NAME>` removes
-  them (`profile-leftover-removed/v1`).
+  them (`profile-leftover-removed/v1`). That cannot be undone. It asks first
+  unless `--force`, and another `--config` may have a profile stored there.
+- `profiles add` warns on stderr when a post history is kept for no profile,
+  and `posts create` when such a history says the video went to that channel
+  before. Neither is refused. "A lost config" in the README puts the history
+  back.
+- Messages and JSON name the profile as it is called when they are printed,
+  also after a rename while the command ran.
 - Builds between 0.1.0 and 0.2.0 that already had profiles kept them under
   their names. Their config, vault and histories work as they are, with no
   new sign-in. Once this version adds, adopts or renames a profile, those
@@ -184,6 +191,10 @@ so running it twice is safe. The `cp` keeps what 0.1.x last wrote for another
 rollback, and never a config with `profiles`, which 0.1.x did not write. The `mv` brings back every profile, the adopted one still marked
 as such, so do not run `profiles adopt` again. Each finds its own key and
 post history, and the adopted one has what 0.1.x posted meanwhile.
+
+Without `config.json.profiles` the profiles' histories belong to no profile,
+and a profile added again could post a video twice. Do not add them and go
+on: follow "A lost config" in the README first.
 
 Then, before anything else and with `BFR_ORG` unset, run `bfr --profile <NAME>
 auth status --check` for the adopted profile. Its key is the one 0.1.x stored last, and its settings

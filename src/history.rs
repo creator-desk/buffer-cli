@@ -10,7 +10,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use pk_cli_config::profile::{StorageName, StoredProfile};
+use pk_cli_config::profile::{Profiles, StorageName, StoredProfile};
 use pk_cli_core::private_file::{self, Replace};
 use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
@@ -130,6 +130,45 @@ pub fn storage_of(file: &str) -> Option<StorageName> {
     StorageName::parse(storage).ok()
 }
 
+/// The histories beside `config` kept under a storage name none of
+/// `profiles` has: those of a config that was lost or made anew.
+pub fn ownerless(
+    config: &Path,
+    profiles: &Profiles,
+) -> Result<Vec<(StorageName, History)>, CliError> {
+    let used: Result<Vec<_>, _> = profiles.names().map(|n| profiles.stored(n)).collect();
+    let used = used?;
+    Ok(names_beside(config)?
+        .iter()
+        .filter_map(|file| Some((storage_of(file)?, History::beside(config, file))))
+        .filter(|(storage, _)| {
+            !used
+                .iter()
+                .any(|p| p.storage().as_str() == storage.as_str())
+        })
+        .collect())
+}
+
+/// The names of the files beside `config`, sorted; none without its
+/// directory.
+pub fn names_beside(config: &Path) -> Result<Vec<String>, CliError> {
+    let dir = config.parent().unwrap_or(Path::new("."));
+    let failed = |e| CliError::Other(format!("reading {}: {e}", dir.display()));
+    let files = match std::fs::read_dir(dir) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(failed(e)),
+    };
+    let mut names = Vec::new();
+    for file in files {
+        if let Ok(name) = file.map_err(failed)?.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// The SHA-256 of a file, in lowercase hex, read in 1 MiB pieces.
 pub fn file_sha256(path: &Path) -> Result<String, CliError> {
     let io = |e: std::io::Error| CliError::Usage(format!("reading {}: {e}", path.display()));
@@ -153,7 +192,7 @@ pub fn file_sha256(path: &Path) -> Result<String, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pk_cli_config::profile::{ProfileName, Profiles};
+    use pk_cli_config::profile::ProfileName;
 
     #[test]
     fn records_are_added_replaced_and_found() {

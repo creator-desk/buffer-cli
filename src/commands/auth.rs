@@ -186,7 +186,7 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
     st.credential_in_keychain = Some(stored);
     st.account = ctx.chosen_org(&cfg)?;
     let mut v = st.to_json();
-    v["profile"] = ctx.profile()?.name().as_str().into();
+    v["profile"] = Value::Null;
     if v["account"].is_string() {
         let source = ctx.org.as_ref().map_or("profile", |_| "override");
         v["organization_source"] = source.into();
@@ -218,6 +218,7 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
             Err(e) => return Err(e),
         }
     }
+    v["profile"] = ctx.name_now()?.as_str().into();
     output::emit(ctx.json(), "auth-status", v, |v| {
         let yes = |b: bool| if b { "yes" } else { "no" };
         println!("Profile:       {}", v["profile"].as_str().unwrap_or(""));
@@ -368,6 +369,34 @@ mod tests {
             assert!(store.has_key(&entry).unwrap() && store.has_key(LEGACY_KEY).unwrap());
             let cfg = ctx.config().unwrap();
             assert!(cfg.settings(&work).unwrap().organization.is_some());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A rename while a logout waits: the profile's own key goes, and the
+    /// document names it as it is called now, not the account that has its
+    /// earlier name.
+    #[test]
+    fn a_logout_of_a_profile_renamed_meanwhile_names_it_as_it_is_now() {
+        for forget in [false, true] {
+            let (dir, ctx) = Ctx::for_test(&format!("logout-renamed-{forget}"));
+            let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
+            let entry = ctx.key_entry().unwrap();
+            let [work, brand] = ["work", "brand2"].map(|n| ProfileName::parse(n).unwrap());
+            let other = crate::config::update(&ctx.store_cfg, |cfg| {
+                cfg.profiles.rename(&work, &brand)?;
+                cfg.profiles.add(work.clone());
+                store::entry(&cfg.profiles.stored(&work)?)
+            })
+            .unwrap();
+            let key = Secret::new("synthetic-key-0001");
+            store.set_key(&entry, &key).unwrap();
+            store.set_key(&other, &key).unwrap();
+            let out = sign_out(&ctx, &store, forget).unwrap();
+            assert_eq!(out.profile, brand);
+            assert!(out.removed);
+            assert!(!store.has_key(&entry).unwrap() && store.has_key(&other).unwrap());
+            assert_eq!(ctx.name_now().unwrap(), brand);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

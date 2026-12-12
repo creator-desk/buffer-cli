@@ -50,8 +50,29 @@ gets when it is added and keeps through renames. A profile removed and added
 again under the same name is a new one, with neither. A profile made before
 storage names is kept under the name it had then, and works as it is.
 `profiles leftovers` lists what is kept under a storage name no profile of
-this config has, and `--remove <STORAGE_NAME>` removes it. Another
-`--config` may have a profile stored there.
+this config has. `--remove <STORAGE_NAME>` deletes it for good: it asks
+first unless `--force`, and another `--config` may have a profile stored
+there, which this one cannot see.
+
+### A lost config
+
+The config says which storage name is whose. With a config that was lost,
+made anew or put back from before the profile was added, a profile added
+again has no key and no history, and `posts create` would post a video twice.
+`profiles add` and `posts create` warn when they find such a history. To put
+it back:
+
+1. `bfr profiles add work`, if `work` is not there.
+2. `bfr profiles leftovers` lists the earlier storage name, say
+   `work.0123456789abcdef`.
+3. In the file `bfr config path` names, set the profile's `storage_name` to
+   it: `"profiles": {"work": {"storage_name": "work.0123456789abcdef"}}`.
+4. `bfr --profile work auth status --check`: the key is there again, unless it
+   was removed, and `posts create` refuses what was posted before.
+
+Anything stored under the name that step 3 replaced shows up as a leftover.
+The history of a key from before profiles is not lost: run `bfr profiles
+adopt <NAME>` again.
 
 ## Sign in
 

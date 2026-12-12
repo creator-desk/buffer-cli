@@ -78,7 +78,8 @@ commit, so a running `posts create` never recreates it. A key is stored with
 under; take it before the config's, never inside it. A remove names the
 profile's one vault entry instead of listing them, so it needs no vault key. `config::forget_account` is for a change that forgets an
 account: it drops the copy of the earlier config too. Messages name commands with
-`crate::bfr()`, which carries the run's profile.
+`crate::bfr()`, which carries the run's profile under the name it has now:
+call it where the message is made, not before a long step.
 
 ## Tests are offline, always
 

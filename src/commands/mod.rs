@@ -60,8 +60,9 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
         // First, before any keychain read or request: no default profile.
         let profiles = ctx.config()?.profiles;
         let name = cli.profile.require(&profiles, BIN)?;
-        crate::set_profile(name.as_str());
-        ctx.profile = Some(profiles.stored(&name)?);
+        let profile = profiles.stored(&name)?;
+        crate::set_profile(ctx.store_cfg.path()?, &profile);
+        ctx.profile = Some(profile);
     }
     match &cli.command {
         Command::Profiles(cmd) => profiles::run(&ctx, cmd),
@@ -190,6 +191,13 @@ impl Ctx {
                 profile.name()
             ))
         })
+    }
+
+    /// What to call this run's profile in its output: the name it has now,
+    /// or with it removed meanwhile the one it had.
+    pub fn name_now(&self) -> Result<ProfileName, CliError> {
+        let name = self.config().and_then(|cfg| self.still_here(&cfg));
+        Ok(name.unwrap_or(self.profile()?.name().clone()))
     }
 
     /// The vault. Opening it reads no keychain item.

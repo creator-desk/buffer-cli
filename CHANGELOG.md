@@ -74,7 +74,8 @@ was sent.
   chosen it is `no_organization`, and with `BFR_API_KEY` set `env_key_set`.
   All exit 2.
 - `posts recover <STORAGE_NAME|FILE>` (`post-history-recovered/v1`) adds the
-  records of such a history to the profile's. `profiles add` names it on
+  records of such a history to the profile's, only those of channels its key
+  reaches (`other_channels` counts the others). `profiles add` names it on
   stderr. See "A lost config" in the README.
 - A profile or history that does not read is named on stderr, and the other
   histories are still looked at.

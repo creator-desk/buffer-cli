@@ -156,7 +156,8 @@ pub enum PostsCmd {
     List(ListArgs),
     /// Add the records of a post history no profile has to this profile's:
     /// one a lost config left, or history.json, which none has adopted
-    /// (post-history-recovered/v1). The other file stays. Sends nothing.
+    /// (post-history-recovered/v1). Only those of the key's own channels,
+    /// which it asks Buffer for. The other file stays.
     Recover {
         /// The storage name `profiles leftovers` lists, or the file's name.
         #[arg(value_name = "STORAGE_NAME|FILE")]

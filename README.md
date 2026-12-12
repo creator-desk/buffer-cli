@@ -71,8 +71,10 @@ back:
 2. `bfr profiles leftovers` lists the earlier storage name, say
    `work.0123456789abcdef`.
 3. `bfr --profile work posts recover work.0123456789abcdef` adds the records
-   of that history to the profile's own. What was posted since the loss stays
-   in it. Running it twice changes nothing.
+   of that history to the profile's own, those of the key's channels only:
+   `other_channels` in `--json` counts the rest, which are another account's.
+   What was posted since the loss stays in it. Running it twice changes
+   nothing.
 4. `bfr profiles leftovers --remove work.0123456789abcdef` then removes the
    earlier history and key. Do this last: before step 3 it deletes the only
    record of those posts.

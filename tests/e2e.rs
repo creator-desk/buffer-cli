@@ -960,6 +960,17 @@ fn a_lost_configs_history_refuses_a_repeat_and_is_recovered() {
     assert_eq!((&v["added"], &v["records"]), (&1.into(), &2.into()), "{v}");
     assert_eq!(w.json(&["posts", "recover", &earlier])["added"], 0);
 
+    // Another account's history, picked by mistake, gives it nothing.
+    write_history(&w, "history-other.json", &video, "000000000000000000000a08");
+    let file = w.dir.join("bfr/history-other.json");
+    let mut v = w.history("history-other.json").unwrap();
+    v[0]["channel_id"] = "000000000000000000000c99".into();
+    std::fs::write(&file, v.to_string()).unwrap();
+    let v = w.json(&["posts", "recover", "history-other.json"]);
+    assert_eq!((&v["added"], &v["other_channels"]), (&0.into(), &1.into()));
+    assert_eq!(v["records"], 2);
+    std::fs::remove_file(&file).unwrap();
+
     // With the leftover gone, the profile's own history knows both.
     w.bare()
         .args(["profiles", "leftovers", "--remove", &earlier, "--force"])

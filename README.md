@@ -37,6 +37,10 @@ bfr profiles remove brand1 --force # removes its key, settings and history
 bfr profiles adopt work            # the key stored before profiles becomes `work`
 ```
 
+Coming from 0.1, `adopt` before you add a profile for the same account: a
+new profile does not know which videos 0.1 already posted. `profiles add`
+says so while the earlier key or history belongs to no profile.
+
 A profile keeps its own key, its own organization setting and its own post
 history. A second brand with its own Buffer account is a second profile.
 
@@ -110,7 +114,7 @@ for a minute or less is waited out; a longer one exits 5 with reason
 | 2 | refused input: a bad argument, a missing or unknown `--profile`, or Buffer refusing the post (`InvalidInputError`) |
 | 3 | no key, or a key Buffer refuses or that lacks a scope |
 | 4 | not found |
-| 5 | Buffer failed or is rate limited (`reason`: `rate_limited`, `limit_reached`, `outcome_unknown`) |
+| 5 | Buffer failed or is rate limited (`reason`: `rate_limited`, `limit_reached`, `outcome_unknown`), or another run held the config's lock for 10 seconds (try again) |
 | 6 | a change that needs `--force` without a terminal |
 
 With `--json`, a failure is one document: `{"error": {"code", "message",

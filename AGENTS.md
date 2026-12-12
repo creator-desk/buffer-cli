@@ -68,7 +68,11 @@ settings write) and `history.json`. No variable supplies a key:
 within the profile's account only. Every config write goes through
 `config::update` (cli-common's locked `ConfigStore::update`): do network
 and keychain work first, then re-check inside the closure what it relied
-on (`Ctx::still_here`). Never `load` then `save`. Messages name commands with
+on (`Ctx::still_here`). Never `load` then `save`. The post history is written
+under the same lock (`record_before_sending`, `settle_record`), and a rename
+or remove moves or drops it inside its commit, so a running `posts create`
+never recreates it. `config::forget_account` is for a change that forgets an
+account: it drops the copy of the earlier config too. Messages name commands with
 `crate::bfr()`, which carries the run's profile.
 
 ## Tests are offline, always

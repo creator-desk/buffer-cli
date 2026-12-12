@@ -890,3 +890,90 @@ fn logout_forget_keeps_the_earlier_key_waiting_to_be_adopted() {
         .assert()
         .success();
 }
+
+#[test]
+fn adding_a_profile_says_what_from_before_profiles_is_not_adopted() {
+    let dir = tmp();
+    let bfr_dir = dir.join("bfr");
+    let add = |name: &str| {
+        let out = bare_in(&dir)
+            .args(["profiles", "add", name])
+            .assert()
+            .success();
+        String::from_utf8_lossy(&out.get_output().stderr).to_string()
+    };
+    assert!(!add("first").contains("adopt"));
+    // Signed out before the upgrade: only the post history is left.
+    std::fs::write(bfr_dir.join("history.json"), "[]").unwrap();
+    let said = add("home");
+    assert!(said.contains("post history from before profiles"), "{said}");
+    assert!(said.contains("bfr profiles adopt home"), "{said}");
+    bfr::store::Store::test_at(bfr_dir.join("vault"))
+        .set_key(
+            "api-key",
+            &pk_cli_secrets::Secret::new("synthetic-key-0001"),
+        )
+        .unwrap();
+    assert!(add("other").contains("key and the post history"));
+    // Adopted, there is nothing left to say.
+    bare_in(&dir)
+        .args(["profiles", "adopt", "work"])
+        .assert()
+        .success();
+    assert!(!add("last").contains("adopt"));
+}
+
+/// The copy of the earlier config names the account's organization, so
+/// forgetting the adopted profile removes it.
+#[test]
+fn forgetting_the_adopted_profile_removes_the_copy_of_the_earlier_config() {
+    let dir = tmp();
+    let bfr_dir = dir.join("bfr");
+    std::fs::create_dir_all(&bfr_dir).unwrap();
+    let copy = bfr_dir.join("config.json.pre-profiles");
+    bfr::store::Store::test_at(bfr_dir.join("vault"))
+        .set_key(
+            "api-key",
+            &pk_cli_secrets::Secret::new("synthetic-key-0001"),
+        )
+        .unwrap();
+    std::fs::write(
+        bfr_dir.join("config.json"),
+        r#"{"organization": "000000000000000000000b01"}"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        bare_in(&dir).args(args).assert().success();
+    };
+    run(&["profiles", "adopt", "work"]);
+    run(&["profiles", "add", "home"]);
+    let org = "000000000000000000000b02";
+    run(&["--profile", "work", "config", "set", "organization", org]);
+    assert!(copy.exists());
+    // Another profile's goodbye leaves it.
+    run(&["--profile", "home", "auth", "logout", "--forget"]);
+    assert!(copy.exists());
+    run(&["--profile", "work", "auth", "logout", "--forget"]);
+    assert!(!copy.exists());
+}
+
+/// Every command help or an error shows runs as shown: it names a profile,
+/// or needs none.
+#[test]
+fn commands_shown_in_help_name_a_profile() {
+    for c in std::iter::once("").chain(COMMANDS.iter().copied()) {
+        let out = bfr()
+            .args(c.split(' ').filter(|w| !w.is_empty()))
+            .arg("--help")
+            .assert()
+            .success();
+        let help = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+        let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for shown in flat.split("`bfr ").skip(1) {
+            assert!(
+                shown.starts_with("--profile ") || shown.starts_with("profiles "),
+                "`bfr {c} --help` shows `bfr {shown}"
+            );
+        }
+    }
+}

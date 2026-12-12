@@ -61,8 +61,9 @@ pub enum Command {
     Posts(PostsCmd),
     /// What is left of Buffer's request limits: one request (rate-limits/v1).
     Limits,
-    /// One GraphQL operation with the key: `bfr api --query '{ account { id
-    /// } }'`. A mutation asks first unless --force.
+    /// One GraphQL operation with the key:
+    /// `bfr --profile <NAME> api --query '{ account { id } }'`. A mutation
+    /// asks first unless --force.
     Api(ApiCmd),
     /// Non-secret settings, per profile: organization.
     #[command(subcommand)]
@@ -86,7 +87,9 @@ pub enum AuthCmd {
     /// --check also asks Buffer whether it accepts the key.
     Status(StatusArgs),
     /// Remove the profile's stored key; --forget also removes its settings,
-    /// and the vault's key once no other profile keeps a key.
+    /// and the vault's key once the vault holds no other key. A key left
+    /// under a name no profile has, as by an interrupted `profiles rename`,
+    /// is not counted: finish the rename first.
     Logout(pk_cli_auth::LogoutArgs),
     /// Store a key without checking it with Buffer (--stdin or --from-env).
     SetCredential(pk_cli_auth::SetCredentialArgs),

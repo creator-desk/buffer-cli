@@ -305,16 +305,10 @@ pub fn one_line(text: &str, max: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn name(s: &str) -> ProfileName {
-        ProfileName::parse(s).unwrap()
-    }
-
+impl Ctx {
     /// A context for profile `work` over a config in a directory of its own,
     /// the lock included.
-    fn ctx_in(label: &str) -> (PathBuf, Ctx) {
+    pub(crate) fn for_test(label: &str) -> (PathBuf, Ctx) {
         let dir = std::env::temp_dir().join(format!("bfr-ctx-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -322,9 +316,23 @@ mod tests {
         ctx.store_cfg = ConfigStore::new(BIN)
             .with_override(Some(dir.join("config.json")))
             .with_lock_dir(&dir);
-        ctx.profile = Some(name("work"));
-        add(&ctx, "work");
+        let work = ProfileName::parse("work").unwrap();
+        crate::config::update(&ctx.store_cfg, |cfg| {
+            cfg.profiles.add(work.clone());
+            Ok(())
+        })
+        .unwrap();
+        ctx.profile = Some(work);
         (dir, ctx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(s: &str) -> ProfileName {
+        ProfileName::parse(s).unwrap()
     }
 
     fn add(ctx: &Ctx, profile: &str) {
@@ -344,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_settings_write_keeps_what_other_runs_changed() {
-        let (dir, ctx) = ctx_in("kept");
+        let (dir, ctx) = Ctx::for_test("kept");
         // This run read its config; another adds a profile meanwhile.
         let entry = ctx.key_entry(&ctx.config().unwrap()).unwrap();
         add(&ctx, "home");
@@ -362,7 +370,7 @@ mod tests {
     /// not the one this run worked with: no setting and no key is written.
     #[test]
     fn a_profile_replaced_meanwhile_is_refused() {
-        let (dir, ctx) = ctx_in("replaced");
+        let (dir, ctx) = Ctx::for_test("replaced");
         let entry = ctx.key_entry(&ctx.config().unwrap()).unwrap();
         let vault = pk_cli_auth::vault::Vault::new(
             pk_cli_auth::vault::MemoryKeys::new(),

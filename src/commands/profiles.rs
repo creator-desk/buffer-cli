@@ -23,7 +23,13 @@ use crate::BIN;
 
 pub fn run(ctx: &Ctx, cmd: &ProfilesCommand) -> Result<(), CliError> {
     let host = Host::new(&ctx.store_cfg, ctx.store()?, ctx.common.quiet);
-    command::run(cmd, &host, &ctx.common)
+    command::run(cmd, &host, &ctx.common)?;
+    if let ProfilesCommand::Add { name } = cmd {
+        if let Some(note) = host.unadopted(name)? {
+            ctx.note(note);
+        }
+    }
+    Ok(())
 }
 
 /// The `profiles` command's view of bfr.
@@ -31,9 +37,17 @@ pub struct Host<'a> {
     config: &'a ConfigStore,
     store: Store,
     quiet: bool,
-    /// The history file a rename moves, from and to: set by `rename_data`,
-    /// moved by `update` with the config change itself.
-    history_move: RefCell<Option<(PathBuf, PathBuf)>>,
+    /// What a rename or remove does to the history: set by `rename_data` or
+    /// `remove_data`, done by `update` with the config change itself.
+    history_change: RefCell<Option<HistoryChange>>,
+}
+
+/// A history file's change, landing with the config's: `posts create`
+/// writes its record under the same lock, so it goes to the file the
+/// profile has then, or is refused.
+enum HistoryChange {
+    Move { from: PathBuf, to: PathBuf },
+    Remove(PathBuf),
 }
 
 impl<'a> Host<'a> {
@@ -42,7 +56,7 @@ impl<'a> Host<'a> {
             config,
             store,
             quiet,
-            history_move: RefCell::new(None),
+            history_change: RefCell::new(None),
         }
     }
 
@@ -52,14 +66,47 @@ impl<'a> Host<'a> {
         Ok(dir.join(history::file_name(name.as_str(), adopted)))
     }
 
+    /// What to say after `profiles add <added>` while the key or the post
+    /// history from before profiles belongs to no profile: a new profile for
+    /// that same account would not know what was already posted. Looks at
+    /// files only.
+    fn unadopted(&self, added: &str) -> Result<Option<String>, CliError> {
+        let cfg: Config = self.config.load()?;
+        if cfg.profiles.legacy_owner().is_some() {
+            return Ok(None);
+        }
+        let what = match (
+            self.store.has_key(store::LEGACY_KEY)?,
+            self.earlier_history()?.exists(),
+        ) {
+            (true, true) => "The key and the post history from before profiles belong",
+            (true, false) => "The key from before profiles belongs",
+            (false, true) => "The post history from before profiles belongs",
+            (false, false) => return Ok(None),
+        };
+        Ok(Some(format!(
+            "{what} to no profile yet. If `{added}` is that same Buffer account, run `{BIN} \
+             profiles remove {added}`, then `{BIN} profiles adopt {added}`: without it, `{added}` \
+             does not know which videos were already posted."
+        )))
+    }
+
+    /// The post history from before profiles.
+    fn earlier_history(&self) -> Result<PathBuf, CliError> {
+        Ok(self
+            .config
+            .path()?
+            .with_file_name(history::file_name("", true)))
+    }
+
     /// Say how many vault files did not decrypt: they cannot be told apart
     /// by profile, so they were left.
     fn report(&self, moved: &ProfileMove) {
         if moved.unreadable > 0 && !self.quiet {
             eprintln!(
                 "{} file(s) in the vault do not decrypt and were left as they are; `{BIN} \
-                 --profile <NAME> auth logout --forget` clears the vault once no other profile \
-                 keeps a key",
+                 --profile <NAME> auth logout --forget` clears the vault once it holds no \
+                 other key",
                 moved.unreadable
             );
         }
@@ -100,12 +147,12 @@ impl ProfileHost for Host<'_> {
         })
     }
 
-    /// The store's locked read-modify-write. A rename's history file moves
+    /// The store's locked read-modify-write. The history file moves or goes
     /// inside it, once the change is known to land: a refused or failed
-    /// rename leaves the history under the old name, and running it again
-    /// is not mistaken for a history that was there before.
+    /// rename or remove leaves it as it was, and a rename run again is not
+    /// mistaken for a history that was there before.
     fn update(&self, change: Change<'_>) -> Result<(), CliError> {
-        let pending = self.history_move.take();
+        let pending = self.history_change.take();
         let mut moved = None;
         let result = update_in(
             self.config,
@@ -113,20 +160,32 @@ impl ProfileHost for Host<'_> {
             &mut |now| {
                 let before = now.clone();
                 change(now)?;
-                // Unchanged: another run renamed it, and its history.
-                if let Some((old, new)) = pending.as_ref().filter(|_| *now != before) {
-                    refuse_existing(old, new)?;
-                    if old.exists() {
-                        std::fs::rename(old, new).map_err(io(old))?;
-                        moved = Some((old.clone(), new.clone()));
+                // Unchanged: another run did it, the history included.
+                let (old, new) = match pending.as_ref().filter(|_| *now != before) {
+                    None => return Ok(()),
+                    Some(HistoryChange::Move { from, to }) => {
+                        refuse_existing(from, to)?;
+                        (from.clone(), to.clone())
                     }
+                    // Aside first, deleted once the config is written.
+                    Some(HistoryChange::Remove(file)) => {
+                        (file.clone(), file.with_extension("json.removed"))
+                    }
+                };
+                if old.exists() {
+                    std::fs::rename(&old, &new).map_err(io(&old))?;
+                    moved = Some((old, new));
                 }
                 Ok(())
             },
         );
-        if let (Err(_), Some((old, new))) = (&result, &moved) {
+        match (&result, &moved, &pending) {
             // The config was not written: the history goes back with it.
-            std::fs::rename(new, old).map_err(io(new))?;
+            (Err(_), Some((old, new)), _) => std::fs::rename(new, old).map_err(io(new))?,
+            (Ok(()), Some((_, aside)), Some(HistoryChange::Remove(_))) => {
+                std::fs::remove_file(aside).map_err(io(aside))?
+            }
+            _ => {}
         }
         result
     }
@@ -151,7 +210,7 @@ impl ProfileHost for Host<'_> {
             .vault()
             .rename_profile(from.as_str(), to.as_str())?;
         self.report(&moved);
-        *self.history_move.borrow_mut() = Some((old, new));
+        *self.history_change.borrow_mut() = Some(HistoryChange::Move { from: old, to: new });
         Ok(())
     }
 
@@ -159,10 +218,11 @@ impl ProfileHost for Host<'_> {
         let history = self.history_path(name, legacy.is_some())?;
         match legacy {
             Some(entry) => {
-                // The adopted profile: the earlier key and the earlier
-                // organization, both outside the profile's own namespace.
+                // The adopted profile: the earlier key, the earlier
+                // organization and the copy of the config holding it, all
+                // outside the profile's own namespace.
                 self.store.delete_key(entry)?;
-                crate::config::update(self.config, |cfg| {
+                crate::config::forget_account(self.config, name, |cfg| {
                     if cfg.is_adopted(name) {
                         cfg.organization = None;
                     }
@@ -174,19 +234,19 @@ impl ProfileHost for Host<'_> {
                 self.report(&moved);
             }
         }
-        match std::fs::remove_file(&history) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(&history)(e)),
-            _ => Ok(()),
-        }
+        *self.history_change.borrow_mut() = Some(HistoryChange::Remove(history));
+        Ok(())
     }
 
     fn legacy_credential(&self) -> Result<Option<String>, CliError> {
         // The key from before profiles is the vault entry `api-key`. Whether
-        // its file is there needs no key, so no keychain dialog.
-        Ok(self
-            .store
-            .has_key(store::LEGACY_KEY)?
-            .then(|| store::LEGACY_KEY.to_string()))
+        // its file is there needs no key, so no keychain dialog. A post
+        // history alone (signed out before the upgrade) is adopted too: the
+        // profile signs in again, and keeps knowing what was posted.
+        Ok(
+            (self.store.has_key(store::LEGACY_KEY)? || self.earlier_history()?.exists())
+                .then(|| store::LEGACY_KEY.to_string()),
+        )
     }
 }
 
@@ -205,6 +265,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    fn remove(host: &Host, profile: &str) -> Result<(), CliError> {
+        let common = pk_cli_core::CommonArgs {
+            quiet: true,
+            ..Default::default()
+        };
+        let cmd = ProfilesCommand::Remove {
+            name: profile.into(),
+            force: true,
+        };
+        command::run(&cmd, host, &common)
     }
 
     fn rename(host: &Host, from: &str, to: &str) -> Result<(), CliError> {
@@ -357,16 +429,23 @@ mod tests {
         assert!(dir.join("history.json").exists());
 
         // Removing a new profile removes its key and history only.
-        host.remove_data(&name("brand2"), None).unwrap();
+        remove(&host, "brand2").unwrap();
         assert!(!store.has_key("brand2/api-key").unwrap());
         assert!(!dir.join("history-brand2.json").exists());
         assert!(store.has_key("api-key").unwrap());
 
-        // Removing the adopted one removes the earlier key, organization and
-        // history.
+        // Removing the adopted one removes the earlier key, organization,
+        // history, and the copy of the config. One that stops before the
+        // commit keeps the history, and run again it finishes.
+        let copy = dir.join("config.json.pre-profiles");
+        std::fs::write(&copy, "{}").unwrap();
         host.remove_data(&name("brand1"), Some("api-key")).unwrap();
-        // Run again after a failure, it finds nothing left and succeeds.
-        host.remove_data(&name("brand1"), Some("api-key")).unwrap();
+        host.update(&mut |_| Err(CliError::Other("changed".into())))
+            .unwrap_err();
+        assert!(dir.join("history.json").exists());
+        remove(&host, "brand1").unwrap();
+        assert!(!copy.exists());
+        assert!(!dir.join("history.json.removed").exists());
         assert!(!store.has_key("api-key").unwrap());
         assert!(!dir.join("history.json").exists());
         assert!(cfg_store.load::<Config>().unwrap().organization.is_none());

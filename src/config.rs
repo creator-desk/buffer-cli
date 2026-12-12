@@ -86,12 +86,41 @@ pub fn update<R>(
     })
 }
 
+/// [`update`] for a change that forgets `name`'s account (`auth logout
+/// --forget`, `profiles remove`). For the adopted profile the copy kept
+/// from before profiles holds the same account's organization, so it goes
+/// too, and none is made.
+pub fn forget_account<R>(
+    store: &ConfigStore,
+    name: &ProfileName,
+    change: impl FnOnce(&mut Config) -> Result<R, CliError>,
+) -> Result<R, CliError> {
+    store.update(|cfg: &mut Config| {
+        let adopted = cfg.is_adopted(name);
+        let result = change(cfg)?;
+        if adopted {
+            let copy = copy_path(store)?;
+            match std::fs::remove_file(&copy) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(CliError::Other(format!("removing {}: {e}", copy.display())))
+                }
+                _ => {}
+            }
+        }
+        Ok(result)
+    })
+}
+
+fn copy_path(store: &ConfigStore) -> Result<std::path::PathBuf, CliError> {
+    let mut name = store.path()?.into_os_string();
+    name.push(format!(".{PRE_PROFILES_SUFFIX}"));
+    Ok(name.into())
+}
+
 /// Copy the config as it is on disk, unless a copy is there already.
 fn keep_copy(store: &ConfigStore) -> Result<(), CliError> {
     let path = store.path()?;
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(".{PRE_PROFILES_SUFFIX}"));
-    let copy = std::path::PathBuf::from(name);
+    let copy = copy_path(store)?;
     if !copy.exists() {
         // `copy` keeps the file's owner-only mode.
         std::fs::copy(&path, &copy)

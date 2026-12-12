@@ -6,6 +6,7 @@
 |---|---|
 | The profiles, and each one's organization | `~/.config/bfr/config.json` (owner-only) |
 | What this machine posted per profile: file name, SHA-256, channel, asset and post ids | `~/.config/bfr/history-<profile>.json`; `history.json` for the adopted profile (owner-only) |
+| A copy of the config from before profiles, which names that account's organization. Made once, for going back to 0.1; removed by `auth logout --forget` or `profiles remove` of the adopted profile | `~/.config/bfr/config.json.pre-profiles` (owner-only) |
 | The config's lock, an empty file | `~/.config/bfr/config.json.lock` (owner-only) |
 | Each profile's Buffer API key | the vault entry `<profile>/api-key`; the entry `api-key` for the profile that adopted the key stored before profiles |
 | The vault's key | the keychain, service `piekstra.bfr`, account `vault-key` |
@@ -39,8 +40,11 @@ with a mutation asks first.
 ## Revoking
 
 `bfr --profile <NAME> auth logout` removes that profile's key from this
-machine; `--forget` also removes its settings, and the vault's key once no
-other profile keeps a key. `bfr profiles remove <NAME>` removes the profile
+machine; `--forget` also removes its settings, and the vault's key once the
+vault holds no other key. It counts the keys of the profiles there are and
+one waiting for `profiles adopt`. A key under a name no profile has, left by
+a `profiles rename` that stopped partway or by a profile missing from the
+config, is not counted and goes with the vault: finish the rename first. `bfr profiles remove <NAME>` removes the profile
 with its key, settings and history. A key is revoked at Buffer under
 Settings, API (https://publish.buffer.com/settings/api).
 

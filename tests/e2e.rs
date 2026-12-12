@@ -669,6 +669,142 @@ fn each_profile_has_its_own_key_organization_and_history() {
     assert!(config.get("organization").is_none(), "{config}");
 }
 
+impl World {
+    /// Run `args` (without --profile) once, while `on` waits for its answer.
+    fn meanwhile(&self, on: &'static str, args: &[&str]) {
+        let mut cmd = self.bare();
+        cmd.args(args);
+        self.stub
+            .set(|s| s.during = Some((on, Box::new(move || drop(cmd.assert().success())))));
+    }
+
+    fn history(&self, file: &str) -> Option<Value> {
+        let text = std::fs::read_to_string(self.dir.join("bfr").join(file)).ok()?;
+        Some(serde_json::from_str(&text).unwrap())
+    }
+}
+
+/// `posts create` of `video` to the TikTok channel.
+fn create_args<'a>(video: &'a str, caption: &'a str) -> Vec<&'a str> {
+    vec![
+        "posts",
+        "create",
+        "--channel",
+        TIKTOK,
+        "--video",
+        video,
+        "--caption-file",
+        caption,
+        "--force",
+    ]
+}
+
+const RENAME: &[&str] = &["profiles", "rename", "work", "brand2"];
+const REMOVE: &[&str] = &["profiles", "remove", "work", "--force"];
+
+#[test]
+fn a_profile_renamed_or_removed_during_the_upload_stops_the_post() {
+    for change in [RENAME, REMOVE] {
+        let w = World::new();
+        let (video, caption) = w.media();
+        w.meanwhile("upload", change);
+        let e = w.fails(&create_args(&video, &caption), 2);
+        assert!(
+            e["error"]["remedy"]
+                .as_str()
+                .unwrap()
+                .contains("no post was made"),
+            "{e}"
+        );
+        assert!(!w.stub.uploads().is_empty());
+        assert!(w.stub.ops("CreatePost").is_empty(), "{change:?}");
+        assert!(w.history("history-work.json").is_none(), "{change:?}");
+        assert!(w.history("history-brand2.json").is_none(), "{change:?}");
+    }
+}
+
+#[test]
+fn a_rename_while_buffer_makes_the_post_takes_its_record_along() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    w.meanwhile("CreatePost", RENAME);
+    let v = w.json(&create_args(&video, &caption));
+    assert_eq!(v["id"], POST);
+    assert!(w.history("history-work.json").is_none());
+    let h = w.history("history-brand2.json").unwrap();
+    assert_eq!(h[0]["post_id"], POST);
+    // Under its new name the profile knows the video was posted.
+    w.as_profile("brand2")
+        .args(create_args(&video, &caption))
+        .assert()
+        .code(2);
+    assert_eq!(w.stub.ops("CreatePost").len(), 1);
+}
+
+#[test]
+fn a_remove_while_buffer_makes_the_post_leaves_no_history_behind() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    w.meanwhile("CreatePost", REMOVE);
+    let v = w.json(&create_args(&video, &caption));
+    assert_eq!(v["id"], POST);
+    assert!(w.history("history-work.json").is_none());
+}
+
+/// Two runs of one post at once: the one that gets to send second finds the
+/// other's record.
+#[test]
+fn the_same_video_sent_by_another_run_during_the_upload_is_not_posted_twice() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    let mut args = vec!["--profile", "work"];
+    args.extend(create_args(&video, &caption));
+    w.meanwhile("upload", &args);
+    let e = w.fails(&create_args(&video, &caption), 2);
+    assert!(
+        e["error"]["message"].as_str().unwrap().contains(POST),
+        "{e}"
+    );
+    assert_eq!(w.stub.ops("CreatePost").len(), 1);
+}
+
+/// A login whose account cannot be recorded puts the key from before back.
+#[cfg(unix)]
+#[test]
+fn a_login_that_cannot_record_the_account_keeps_the_earlier_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::empty();
+    let dir = w.dir.join("bfr");
+    let stored = || {
+        bfr::store::Store::test_at(dir.join("vault"))
+            .key("work/api-key")
+            .unwrap()
+            .map(|k| k.expose().to_string())
+    };
+    let mode = |m: u32| {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let login = |code: i32| {
+        w.bfr()
+            .args(["auth", "login", "--stdin", "--overwrite", "--json"])
+            .write_stdin(KEY)
+            .assert()
+            .code(code);
+    };
+    w.bfr()
+        .args(["auth", "set-credential", "--stdin"])
+        .write_stdin("synthetic-key-before")
+        .assert()
+        .success();
+    // The config cannot be replaced; the vault, its own directory, can.
+    mode(0o500);
+    login(1);
+    mode(0o700);
+    assert_eq!(stored().as_deref(), Some("synthetic-key-before"));
+    login(0);
+    assert_eq!(stored().as_deref(), Some(KEY));
+}
+
 #[test]
 fn the_adopted_profile_keeps_the_earlier_history_for_its_duplicate_guard() {
     // What bfr 0.1 left: the key in the vault entry `api-key`, the

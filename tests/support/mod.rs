@@ -27,6 +27,9 @@ pub fn fixture(name: &str) -> String {
     .unwrap()
 }
 
+/// What it waits on, and what runs meanwhile.
+pub type During = (&'static str, Box<dyn FnOnce() + Send>);
+
 #[derive(Default)]
 pub struct State {
     /// Every request: method, path, query, headers and body.
@@ -44,6 +47,9 @@ pub struct State {
     /// Bytes received by the upload in parts.
     pub tus_received: u64,
     pub tus_length: u64,
+    /// Run once while the first request of this GraphQL operation, or
+    /// "upload", waits for its answer: another bfr at that moment.
+    pub during: Option<During>,
 }
 
 pub struct Stub {
@@ -199,6 +205,21 @@ fn handle(mut stream: TcpStream, state: &Arc<Mutex<State>>) {
         logged.body.clear();
     }
     state.lock().unwrap().requests.push(logged);
+    let what = if req.path.starts_with("/uploads") {
+        Some("upload".to_string())
+    } else {
+        req.operation()
+    };
+    let during = {
+        let mut s = state.lock().unwrap();
+        match &s.during {
+            Some((on, _)) if Some(*on) == what.as_deref() => s.during.take(),
+            _ => None,
+        }
+    };
+    if let Some((_, run)) = during {
+        run();
+    }
     let a = route(&req, state);
     let mut head = format!(
         "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",

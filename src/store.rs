@@ -132,6 +132,27 @@ impl Store {
         self.vault.put(entry, key).map_err(remedied)
     }
 
+    /// Undo [`Store::set_key`] of `wrote`: put `previous` back, or leave the
+    /// entry empty without one. Only while the entry still holds `wrote`,
+    /// so another run's key is never replaced.
+    pub fn put_back(
+        &self,
+        entry: &str,
+        wrote: &Secret,
+        previous: Option<&Secret>,
+    ) -> Result<(), CliError> {
+        if self
+            .key(entry)?
+            .is_none_or(|k| k.expose() != wrote.expose())
+        {
+            return Ok(());
+        }
+        match previous {
+            Some(key) => self.set_key(entry, key),
+            None => self.delete_key(entry).map(|_| ()),
+        }
+    }
+
     /// Remove the key in `entry`; whether there was one. Reads no keychain
     /// item.
     pub fn delete_key(&self, entry: &str) -> Result<bool, CliError> {
@@ -143,6 +164,12 @@ impl Store {
     /// profile has adopted it yet (it is still waiting for `profiles
     /// adopt`). Read by entry file, so no keychain read. While this holds,
     /// the vault and its key must not be cleared.
+    ///
+    /// Only keys a configured profile points to are counted. One under a
+    /// name no profile has (a `profiles rename` stopped between moving the
+    /// key and the config, a profile dropped from the config) is missed:
+    /// cli-common's `Vault` cannot yet count its entries without reading
+    /// the keychain. The `--forget` help and docs state this limit.
     pub fn other_keys_kept(
         &self,
         profiles: &Profiles,
@@ -170,8 +197,8 @@ fn remedied(e: CliError) -> CliError {
             .with_remedy(format!("`{bfr} auth logout`, then `{bfr} auth login`"))
             .because(Reason::CredentialUnreadable),
         Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
-            "`{bfr} auth logout --forget` removes the key, and the vault's key once no other \
-             profile keeps one; then `{bfr} auth login`"
+            "`{bfr} auth logout --forget` removes the key, and the vault's key once the vault \
+             holds no other key; then `{bfr} auth login`"
         )),
         _ => e,
     }

@@ -448,10 +448,11 @@ fn rate_limited(resp: &HttpResponse, body: &Value) -> CliError {
             "try again in {}s; every key and MCP connection on the account shares the limit",
             w.as_secs()
         )),
-        None => e.with_remedy(
+        None => e.with_remedy(format!(
             "try again later; every key and MCP connection on the account shares the limit \
-             (`bfr --profile <NAME> limits` shows what is left)",
-        ),
+             (`{} limits` shows what is left)",
+            crate::bfr()
+        )),
     };
     e
 }
@@ -469,10 +470,15 @@ pub fn mutation_error(payload: &Value) -> Option<CliError> {
     Some(match typename {
         "NotFoundError" => CliError::NotFound(what),
         "UnauthorizedError" => CliError::Auth(what).because(Reason::Forbidden),
-        "LimitReachedError" => CliError::Upstream(what).because(LIMIT_REACHED).with_remedy(
+        "LimitReachedError" => {
+            CliError::Upstream(what)
+                .because(LIMIT_REACHED)
+                .with_remedy(format!(
             "Buffer's plan limit: the free plan queues 10 posts per channel; wait for one to \
-             go out, or delete one (`bfr --profile <NAME> posts delete <ID>`)",
-        ),
+             go out, or delete one (`{} posts delete <ID>`)",
+            crate::bfr()
+        ))
+        }
         "UnexpectedError" | "RestProxyError" => CliError::Upstream(what),
         _ => CliError::Usage(what).because(Reason::BadRequest),
     })

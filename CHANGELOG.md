@@ -39,6 +39,10 @@ After installing, run once:
 bfr profiles adopt <NAME>
 ```
 
+Do it before `profiles add` for the same account: a new profile starts with
+an empty post history. `profiles add` says so while the earlier key or
+history belongs to no profile.
+
 The key stored before profiles (vault entry `api-key`) becomes profile
 `<NAME>`. Nothing is moved: no keychain item changes, so no new Always
 Allow is needed. The adopted profile keeps the top-level `organization` and
@@ -66,7 +70,18 @@ was sent.
 - `auth logout --forget` removes that profile's key and settings. It
   removes the vault's key only when the vault holds no other key: none of
   another profile, and no key from before profiles still waiting for
-  `profiles adopt`. Before, it cleared the whole vault and config.
+  `profiles adopt`. Before, it cleared the whole vault and config. A key
+  under a name no profile has, as after a `profiles rename` that stopped
+  partway, is not counted yet: finish the rename first.
+- `posts create` checks the profile and the history again, and writes its
+  record, in one locked step just before it creates the post. A profile
+  renamed or removed during the upload stops it with exit 2 and no post. So
+  does another run that sent the same video meanwhile. A rename after that
+  takes the record along.
+- Once Buffer has made the post, `posts create` succeeds even when the
+  history cannot be updated, and says so on stderr.
+- `auth login` puts the earlier key back when it cannot record the new
+  key's account.
 - Every config write is a locked read-modify-write, so two commands that
   write at once both land. A run that finds the config locked for 10
   seconds exits 5 and changes nothing. The lock is an empty file in
@@ -83,12 +98,15 @@ was sent.
 
 A 0.2.0 config is not one 0.1.x can use safely. 0.1.x reads only the
 top-level `organization`. The first time 0.2.0 moves that value under the
-adopted profile, or removes it with that profile, it first copies the file
-as it was to `config.json.pre-profiles` beside it, once. To go back:
+adopted profile, it first copies the file
+as it was to `config.json.pre-profiles` beside it, once. `auth logout
+--forget` and `profiles remove` of the adopted profile remove the copy with
+the account. To go back:
 
 1. Install 0.1.x.
 2. Restore that copy over `~/.config/bfr/config.json`. If there is no copy,
-   the organization never moved and the file works as it is.
+   the organization never moved, or its account was forgotten, and the file
+   works as it is.
 3. Keep using the key from before profiles: the vault entry `api-key` is
    untouched. 0.1.x ignores `profiles`, so keys of profiles added since
    (`<profile>/api-key`) and their `history-<profile>.json` files are out of

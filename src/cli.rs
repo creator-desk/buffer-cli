@@ -42,7 +42,8 @@ pub struct Cli {
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// The profiles (one Buffer account each) this machine keeps: list, add,
-    /// rename, remove, adopt. Needs no --profile.
+    /// rename, remove, adopt, and what is left for none of them (leftovers).
+    /// Needs no --profile.
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// The API key: store it, check it, remove it.

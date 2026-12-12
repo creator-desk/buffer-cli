@@ -1,5 +1,5 @@
 //! What this machine has sent to Buffer: one record per `posts create`, per
-//! profile, beside the config (owner-only): `history-<profile>.json`, or
+//! profile, beside the config (owner-only): `history-<storage name>.json`, or
 //! `history.json`, the file from before profiles, for the profile that
 //! adopted the earlier sign-in. It keeps the same video
 //! from going to the same channel twice by accident, and lets `posts get
@@ -10,6 +10,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use pk_cli_config::profile::{StorageName, StoredProfile};
 use pk_cli_core::private_file::{self, Replace};
 use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
@@ -104,14 +105,29 @@ impl History {
     }
 }
 
+/// The post history from before profiles.
+pub const EARLIER_FILE: &str = "history.json";
+
 /// The file name of `profile`'s history: the one from before profiles for
-/// the profile that adopted the earlier sign-in, else its own.
-pub fn file_name(profile: &str, adopted: bool) -> String {
-    if adopted {
-        "history.json".into()
-    } else {
-        format!("history-{profile}.json")
+/// the profile that adopted the earlier sign-in, else its own, under its
+/// storage name.
+pub fn file_name(profile: &StoredProfile) -> String {
+    match profile.legacy_credential() {
+        Some(_) => EARLIER_FILE.into(),
+        None => kept_under(profile.storage()),
     }
+}
+
+/// The history kept under `storage`.
+pub fn kept_under(storage: &StorageName) -> String {
+    format!("history-{storage}.json")
+}
+
+/// The storage name in a file name [`kept_under`] gave; `None` for any other
+/// file.
+pub fn storage_of(file: &str) -> Option<StorageName> {
+    let storage = file.strip_prefix("history-")?.strip_suffix(".json")?;
+    StorageName::parse(storage).ok()
 }
 
 /// The SHA-256 of a file, in lowercase hex, read in 1 MiB pieces.
@@ -137,14 +153,26 @@ pub fn file_sha256(path: &Path) -> Result<String, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pk_cli_config::profile::{ProfileName, Profiles};
 
     #[test]
     fn records_are_added_replaced_and_found() {
         let dir = std::env::temp_dir().join(format!("bfr-history-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let h = History::beside(&dir.join("config.json"), &file_name("work", false));
+        let name = |s: &str| ProfileName::parse(s).unwrap();
+        let mut p = Profiles::new();
+        p.add_keyed_by_name(name("work"));
+        p.add(name("home"));
+        p.adopt_legacy(name("first"), "api-key").unwrap();
+        let file = |n: &str| file_name(&p.stored(&name(n)).unwrap());
+        let h = History::beside(&dir.join("config.json"), &file("work"));
         assert!(h.path().ends_with("history-work.json"));
-        assert_eq!(file_name("work", true), "history.json");
+        assert_eq!(file("first"), "history.json");
+        let home = p.stored(&name("home")).unwrap();
+        assert_eq!(storage_of(&file("home")).as_ref(), Some(home.storage()));
+        for other in ["history.json", "history-.json", "config.json"] {
+            assert!(storage_of(other).is_none(), "{other}");
+        }
         assert!(h.records().unwrap().is_empty());
         let mut r = Record {
             video: "aurora.mp4".into(),

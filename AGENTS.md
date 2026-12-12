@@ -19,7 +19,7 @@ behalf.
 | `src/cli.rs` | The command tree |
 | `src/main.rs` | Parse, run, map errors to exit codes; a clap error under `--json` becomes one JSON error document |
 | `src/commands/mod.rs` | Dispatch, the `--profile` check, and `Ctx`: config, the profile's organization and key, the transport, `BFR_TEST_ROOT` |
-| `src/commands/profiles.rs` | `profiles list\|add\|rename\|remove\|adopt`: the `ProfileHost` moving or removing a profile's key, settings and history |
+| `src/commands/profiles.rs` | `profiles list\|add\|rename\|remove\|adopt\|leftovers`: the `ProfileHost` removing a profile's key, settings and history, and finding those no profile has |
 | `src/commands/auth.rs` | `auth login\|status\|logout\|set-credential\|key`; login reads `account` with the key before storing it |
 | `src/commands/account.rs` | `account`, `limits` |
 | `src/commands/channels.rs` | `channels list\|get` |
@@ -29,9 +29,9 @@ behalf.
 | `src/buffer.rs` | Every GraphQL operation, the channel's publishing rules, and the DTOs |
 | `src/client.rs` | The key header, https only, retries, `RateLimit` headers, Buffer's errors to exit codes |
 | `src/upload.rs` | The tus upload: one request up to 100 MB, 48 MB parts above |
-| `src/history.rs` | `history-<profile>.json` (`history.json` for the adopted profile): what this machine posted, by the video's SHA-256 |
+| `src/history.rs` | `history-<storage name>.json` (`history.json` for the adopted profile): what this machine posted, by the video's SHA-256 |
 | `src/time.rs` | `--at` (RFC 3339 with a zone) to Buffer's `dueAt` |
-| `src/store.rs` | The vault entry `<profile>/api-key` (`api-key` for the adopted profile): the one seam that knows where a key lives |
+| `src/store.rs` | The vault entry `<storage name>/api-key` (`api-key` for the adopted profile) and the lock it is written and removed under: the one seam that knows where a key lives |
 | `docs/api.md` | Every operation, how Buffer answers, and the traps |
 
 ## Rules from the owner
@@ -59,8 +59,10 @@ Every command that touches a Buffer account takes the required global
 variable, a lone profile never picked. `commands::run` checks it before
 anything reads the vault or the network; `needs_profile` lists the
 commands that need it. A profile keeps its key (vault entry
-`<profile>/api-key`), its settings (`profiles.<name>` in the config) and
-its history (`history-<profile>.json`). The profile that adopted the
+`<storage name>/api-key`), its settings (`profiles.<name>` in the config)
+and its history (`history-<storage name>.json`). Never key anything by the
+profile's name, which a rename changes: use `store::entry` and
+`history::file_name`. The profile that adopted the
 earlier key (`bfr profiles adopt <NAME>`) keeps the vault entry `api-key`,
 the top-level `organization` (moved under the profile on its first
 settings write) and `history.json`. No variable supplies a key:
@@ -68,10 +70,13 @@ settings write) and `history.json`. No variable supplies a key:
 within the profile's account only. Every config write goes through
 `config::update` (cli-common's locked `ConfigStore::update`): do network
 and keychain work first, then re-check inside the closure what it relied
-on (`Ctx::still_here`). Never `load` then `save`. The post history is written
-under the same lock (`record_before_sending`, `settle_record`), and a rename
-or remove moves or drops it inside its commit, so a running `posts create`
-never recreates it. `config::forget_account` is for a change that forgets an
+on (`Ctx::still_here`, which also gives the name the profile has now). Never
+`load` then `save`. The post history is written under the same lock
+(`record_before_sending`, `settle_record`), and a remove drops it inside its
+commit, so a running `posts create` never recreates it. A key is stored with
+`Ctx::store_key` under `Store::lock`, the lock a remove and a logout delete
+under; take it before the config's, never inside it. A remove names the
+profile's one vault entry instead of listing them, so it needs no vault key. `config::forget_account` is for a change that forgets an
 account: it drops the copy of the earlier config too. Messages name commands with
 `crate::bfr()`, which carries the run's profile.
 

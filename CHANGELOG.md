@@ -51,15 +51,28 @@ was sent.
 
 ### Added
 
-- `bfr profiles list|add|rename|remove|adopt`. A rename moves the profile's
-  key and history. A remove deletes its key, settings and history, and asks
-  first unless `--force`.
-- A new profile keeps its key in the vault as `<profile>/api-key`, under the
-  vault's one keychain key. Adding a profile therefore adds no keychain item.
+- `bfr profiles list|add|rename|remove|adopt|leftovers`. A remove deletes
+  the profile's key, settings and history, and asks first unless `--force`.
+  It needs no vault key, so a lost one does not stop it.
+- A new profile keeps its key in the vault as `<storage name>/api-key`, under
+  the vault's one keychain key. Adding a profile therefore adds no keychain
+  item.
+- A profile gets its storage name when it is added and keeps it through
+  `profiles rename`. So a rename moves nothing, cannot be cut off halfway and
+  can run while a command does. A profile removed and added again has none of
+  the earlier one's key or history.
+- `profiles leftovers` (`profile-leftovers/v1`) lists the keys and histories
+  kept under a storage name no profile has; `--remove <STORAGE_NAME>` removes
+  them (`profile-leftover-removed/v1`).
+- Builds between 0.1.0 and 0.2.0 that already had profiles kept them under
+  their names. Their config, vault and histories work as they are, with no
+  new sign-in. Once this version adds, adopts or renames a profile, those
+  builds refuse the config. 0.1.x still reads it.
+- `profiles add`, `adopt` and `rename` refuse the name `drive` (exit 2).
 - Settings are per profile (`profiles.<name>.organization`). With
   `--profile`, `config show` prints that profile's settings. Without it,
   `config show` prints the whole file.
-- The duplicate-post history is per profile: `history-<profile>.json`.
+- The duplicate-post history is per profile: `history-<storage name>.json`.
 - `auth status`, `auth login` (with or without `--no-verify`) and
   `auth set-credential` report `profile`. `auth logout` reports `profile`
   and `vault_kept`: whether the vault's key was left in place, which it
@@ -76,7 +89,7 @@ was sent.
 - `auth logout --forget` removes that profile's key and settings. It
   removes the vault's key only when the vault is then empty, so any other
   key is kept: another profile's, one still waiting for `profiles adopt`,
-  or one a stopped `profiles rename` left. Before, it cleared the whole
+  or one `profiles leftovers` lists. Before, it cleared the whole
   vault and config.
 - `entries_cleared` in the JSON of `auth logout` is now always 0, as only an
   empty vault is cleared. It stays for compatibility; read `vault_kept`.
@@ -85,9 +98,9 @@ was sent.
   again with `auth login`. The errors name the directory.
 - `posts create` checks the profile and the history again, and writes its
   record, in one locked step just before it creates the post. A profile
-  renamed or removed during the upload stops it with exit 2 and no post. So
-  does another run that sent the same video meanwhile. A rename after that
-  takes the record along.
+  removed during the upload stops it with exit 2 and no post. So does another
+  run that sent the same video meanwhile. A rename does not stop it, and the
+  record stays with the profile.
 - Once Buffer has made the post, `posts create` succeeds even when the
   history cannot be updated, and says so on stderr.
 - `auth login` puts the earlier key back when it cannot record the new
@@ -98,11 +111,13 @@ was sent.
   `~/.config/bfr/` (`config.json.lock`). It protects only between copies of
   bfr on 0.2.0 or later.
 - `auth login`, `auth set-credential` and the organization lookup write
-  nothing, and exit 2, when the profile was removed, renamed or replaced
-  while they ran.
-- A `profiles rename` or `remove` that stops partway finishes when it is
-  run again.
-- cli-common v0.51.0, up from v0.46.0.
+  nothing, and exit 2, when the profile was removed while they ran, also
+  when another one has its name by then. After a rename they write under the
+  new name.
+- A key is stored and removed under a lock, `~/.config/bfr/token-refresh.lock`.
+  A login that waits too long for it exits 5 and stores nothing.
+- A `profiles remove` that stops partway finishes when it is run again.
+- cli-common v0.55.0, up from v0.46.0.
 
 ### Rolling back to 0.1.x
 

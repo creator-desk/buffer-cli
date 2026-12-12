@@ -6,10 +6,15 @@
 //! `vault-key` in `piekstra.bfr`, which serves every profile. A run with
 //! nothing stored reads no keychain item at all.
 //!
-//! A profile's key is the vault entry `<profile>/api-key` ([`entry`]). The
-//! key stored before profiles is the entry `api-key` ([`LEGACY_KEY`]); the
-//! profile that adopted it (`bfr profiles adopt <NAME>`) keeps reading it
-//! there, so nothing is moved.
+//! A profile's key is the vault entry `<storage name>/api-key` ([`entry`]).
+//! A profile gets its storage name when it is added and keeps it when it is
+//! renamed, so a key never moves. The key stored before profiles is the entry
+//! `api-key` ([`LEGACY_KEY`]); the profile that adopted it (`bfr profiles
+//! adopt <NAME>`) keeps reading it there.
+//!
+//! A key is written under [`Store::lock`], the lock `profiles remove` deletes
+//! under, so a login that finishes after its profile was removed stores
+//! nothing.
 //!
 //! No environment variable supplies the key: one would choose the account
 //! whatever `--profile` says. `BFR_API_KEY`, which did before profiles, is
@@ -23,8 +28,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use pk_cli_auth::profile::Slot;
+use pk_cli_auth::refresh_lock::RefreshLock;
 use pk_cli_auth::vault::{self, KeyStore, Vault};
-use pk_cli_config::profile::{ProfileName, Profiles};
+use pk_cli_config::profile::StoredProfile;
 use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::Secret;
 
@@ -38,18 +45,19 @@ pub const KEYCHAIN_SERVICE_ENV: &str = "BFR_KEYCHAIN_SERVICE";
 /// The variable that supplied the key before profiles; no longer read.
 pub const KEY_ENV: &str = "BFR_API_KEY";
 
-/// The name of a profile's entry under `<profile>/`, and the whole name of
+/// The name of a profile's entry under its storage name, and the whole name of
 /// the entry the key was kept in before profiles.
 pub const LEGACY_KEY: &str = "api-key";
 
-/// The vault entry holding `name`'s API key: the earlier entry for the
-/// profile that adopted it, else `<name>/api-key`. (`pk_cli_auth::profile::
-/// Slot` would call an adopted credential a keychain item; bfr's earlier
-/// key was already a vault entry, so both cases are entries here.)
-pub fn entry(profiles: &Profiles, name: &ProfileName) -> String {
-    match profiles.legacy_credential(name) {
-        Some(legacy) => legacy.to_string(),
-        None => format!("{name}/{LEGACY_KEY}"),
+/// The vault entry holding `profile`'s API key: the earlier entry for the
+/// profile that adopted it, else `<storage name>/api-key`. ([`Slot`] calls an
+/// adopted credential a keychain item; bfr's earlier key was already a vault
+/// entry, so both cases are entries here.) An error when the entry is not the
+/// profile's own.
+pub fn entry(profile: &StoredProfile) -> Result<String, CliError> {
+    match Slot::for_profile(profile, LEGACY_KEY) {
+        Slot::Keychain(legacy) => Ok(legacy),
+        Slot::Vault(entry) => Ok(entry.own()?.to_string()),
     }
 }
 
@@ -78,6 +86,7 @@ pub fn refuse_env_key() -> Result<(), CliError> {
 #[derive(Clone)]
 pub struct Store {
     vault: Arc<Vault>,
+    lock: RefreshLock,
 }
 
 impl Store {
@@ -89,6 +98,7 @@ impl Store {
         }
         Ok(Store {
             vault: Arc::new(Vault::for_binary(BIN)?),
+            lock: RefreshLock::for_binary(BIN)?,
         })
     }
 
@@ -96,25 +106,30 @@ impl Store {
     /// `vault_dir`, its key a file in `test-keys` beside it. Public so the
     /// integration tests can lay out the state an older bfr left.
     pub fn test_at(vault_dir: PathBuf) -> Store {
-        Store {
-            vault: Arc::new(Vault::new(
-                TestFileKeys {
-                    dir: vault_dir.with_file_name("test-keys"),
-                },
-                vault_dir,
-            )),
-        }
+        Store::with_vault(Vault::new(
+            TestFileKeys {
+                dir: vault_dir.with_file_name("test-keys"),
+            },
+            vault_dir,
+        ))
     }
 
-    /// A store over `vault`: the unit tests' in-memory one.
+    /// A store over a test's `vault`, its lock a file beside it.
     pub fn with_vault(vault: Vault) -> Store {
         Store {
+            lock: RefreshLock::at(vault.dir().with_file_name("token-refresh.lock")),
             vault: Arc::new(vault),
         }
     }
 
     pub fn vault(&self) -> &Vault {
         &self.vault
+    }
+
+    /// The lock held to store a key and to remove one. Taken before the
+    /// config's lock, never inside it.
+    pub fn lock(&self) -> &RefreshLock {
+        &self.lock
     }
 
     /// Whether a key is stored in `entry`, read without the key (no
@@ -161,8 +176,8 @@ impl Store {
 
     /// Remove the vault's key when no entry is left: `false`, and nothing
     /// removed, with any. It looks at the entry files, so a key no
-    /// configured profile points to (one waiting for `profiles adopt`, one a
-    /// stopped `profiles rename` moved) and a file that does not decrypt
+    /// configured profile points to (one waiting for `profiles adopt`, one
+    /// `profiles leftovers` lists) and a file that does not decrypt
     /// keep it. Reads no keychain item.
     pub fn clear_if_empty(&self) -> Result<bool, CliError> {
         self.vault.clear_if_empty()
@@ -255,6 +270,7 @@ fn test_vault_dir() -> Result<PathBuf, CliError> {
 mod tests {
     use super::*;
     use pk_cli_auth::vault::MemoryKeys;
+    use pk_cli_config::profile::{ProfileName, Profiles};
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("bfr-store-{name}-{}", std::process::id()));
@@ -321,8 +337,21 @@ mod tests {
         let name = |s: &str| ProfileName::parse(s).unwrap();
         let mut p = Profiles::new();
         p.add(name("home"));
+        p.add_keyed_by_name(name("old"));
         p.adopt_legacy(name("work"), LEGACY_KEY).unwrap();
-        assert_eq!(entry(&p, &name("work")), "api-key");
-        assert_eq!(entry(&p, &name("home")), "home/api-key");
+        let of = |p: &Profiles, n: &str| entry(&p.stored(&name(n)).unwrap()).unwrap();
+        let home = of(&p, "home");
+        assert!(
+            home.starts_with("home.") && home.ends_with("/api-key"),
+            "{home}"
+        );
+        assert_eq!(of(&p, "old"), "old/api-key");
+        assert_eq!(of(&p, "work"), "api-key");
+        // A rename changes none of them.
+        for (from, to) in [("home", "home2"), ("old", "old2"), ("work", "work2")] {
+            let before = of(&p, from);
+            p.rename(&name(from), &name(to)).unwrap();
+            assert_eq!(of(&p, to), before);
+        }
     }
 }

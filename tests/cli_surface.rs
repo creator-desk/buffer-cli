@@ -89,6 +89,7 @@ const COMMANDS: &[&str] = &[
     "profiles rename",
     "profiles remove",
     "profiles adopt",
+    "profiles leftovers",
     "auth login",
     "auth status",
     "auth logout",
@@ -639,7 +640,7 @@ fn profiles_add_list_rename_remove() {
         .code(2);
     assert_eq!(list(&dir), ["home", "work"]);
 
-    // A key stored under `home` moves with a rename.
+    // A key stored for `home` is still the profile's after a rename.
     bare_in(&dir)
         .args(["--profile", "home", "auth", "set-credential", "--stdin"])
         .write_stdin("synthetic-key-0002\n")
@@ -984,11 +985,11 @@ fn commands_shown_in_help_name_a_profile() {
     }
 }
 
-/// A key no profile points to, left where a `profiles rename` stopped after
-/// moving it, outlives another profile's `--forget`, and the rename still
-/// finishes. So does a file that does not decrypt.
+/// A key no profile has outlives another profile's `--forget`, until
+/// `profiles leftovers --remove` deletes it. So does a file that does not
+/// decrypt.
 #[test]
-fn logout_forget_keeps_a_key_a_stopped_rename_left() {
+fn logout_forget_keeps_a_key_no_profile_has() {
     let dir = tmp();
     let vault = dir.join("bfr").join("vault");
     let store = || bfr::store::Store::test_at(vault.clone());
@@ -1001,11 +1002,6 @@ fn logout_forget_keeps_a_key_a_stopped_rename_left() {
         serde_json::from_slice(&out.get_output().stdout).unwrap()
     };
     stored_key(&dir);
-    bare_in(&dir)
-        .args(["profiles", "add", "home"])
-        .assert()
-        .success();
-    // `rename home brand2` moved the key; the config still says `home`.
     store().set_key("brand2/api-key", &key).unwrap();
 
     let v = forget("work");
@@ -1013,28 +1009,33 @@ fn logout_forget_keeps_a_key_a_stopped_rename_left() {
         (&v["removed"], &v["vault_kept"]),
         (&true.into(), &true.into())
     );
-    assert!(!store().has_key("work/api-key").unwrap());
     assert_eq!(
         store().key("brand2/api-key").unwrap().unwrap().expose(),
         "synthetic-key-0002"
     );
-    bare_in(&dir)
-        .args(["profiles", "rename", "home", "brand2"])
-        .assert()
-        .success();
-    let out = bare_in(&dir)
-        .args(["--profile", "brand2", "auth", "status", "--json"])
-        .assert()
-        .success();
-    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    assert_eq!(v["authenticated"], true);
+    let leftovers = |args: &[&str]| -> Value {
+        let out = bare_in(&dir)
+            .args(["profiles", "leftovers", "--json"])
+            .args(args)
+            .assert()
+            .success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+    let v = leftovers(&[]);
+    assert_eq!(v["schema"], "profile-leftovers/v1");
+    assert_eq!(v["leftovers"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["leftovers"][0]["storage_name"], "brand2");
+    let v = leftovers(&["--remove", "brand2", "--force"]);
+    assert_eq!(v["schema"], "profile-leftover-removed/v1");
+    assert!(!store().has_key("brand2/api-key").unwrap());
 
+    stored_key(&dir);
     let damaged = vault.join("damaged.pkv");
     std::fs::write(&damaged, "x").unwrap();
-    assert_eq!(forget("brand2")["vault_kept"], true);
+    assert_eq!(forget("work")["vault_kept"], true);
     assert!(damaged.exists());
     std::fs::remove_file(&damaged).unwrap();
-    assert_eq!(forget("brand2")["vault_kept"], false);
+    assert_eq!(forget("work")["vault_kept"], false);
 }
 
 /// With the vault's key lost, the remedy names the vault's directory, and

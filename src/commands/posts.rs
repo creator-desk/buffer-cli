@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-use pk_cli_config::profile::ProfileName;
 use pk_cli_core::transport::Transport;
 use pk_cli_core::{confirm, output, CliError};
 use serde_json::{json, Value};
@@ -31,38 +30,29 @@ pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
     }
 }
 
-/// The history of this run's profile, to look in.
+/// The history of this run's profile. Its file is the same whatever the
+/// profile is called by now.
 fn history(ctx: &Ctx) -> Result<History, CliError> {
-    history_of(ctx, &ctx.config()?, ctx.profile()?)
-}
-
-fn history_of(ctx: &Ctx, cfg: &config::Config, name: &ProfileName) -> Result<History, CliError> {
     Ok(History::beside(
         &ctx.store_cfg.path()?,
-        &history::file_name(name.as_str(), cfg.is_adopted(name)),
+        &history::file_name(ctx.profile()?),
     ))
 }
 
 /// Record a post about to be created. One step under the config's lock,
-/// where `profiles rename|remove` move or drop the history: the profile
-/// must still be the one this run started with (`entry`, where its key
-/// was), or the record would go to a file no profile reads and the video
-/// could be posted twice. The history is looked at again too, since
-/// another run may have sent the video during the upload.
-fn record_before_sending(
-    ctx: &Ctx,
-    entry: &str,
-    record: &Record,
-    a: &CreateArgs,
-) -> Result<(), CliError> {
+/// where `profiles remove` drops the history: the profile must still be the
+/// one this run started with, or the record would go to a file no profile
+/// reads and the video could be posted twice. The history is looked at again
+/// too, since another run may have sent the video during the upload.
+fn record_before_sending(ctx: &Ctx, record: &Record, a: &CreateArgs) -> Result<(), CliError> {
     config::update(&ctx.store_cfg, |cfg| {
-        ctx.still_here(cfg, Some(entry)).map_err(|e| {
+        ctx.still_here(cfg).map_err(|e| {
             e.with_remedy(format!(
                 "no post was made; `{} profiles list` names the profiles there are now",
                 crate::BIN
             ))
         })?;
-        let history = history_of(ctx, cfg, ctx.profile()?)?;
+        let history = history(ctx)?;
         if !a.again {
             if let Some(r) = history.find(&record.sha256, Some(&record.channel_id))? {
                 return Err(sent_before(&r, &a.video));
@@ -72,23 +62,13 @@ fn record_before_sending(
     })
 }
 
-/// Change the record of `asset_id` after Buffer answered, in whichever
-/// profile's history holds it now: a rename since took it along. With the
-/// profile removed there is none, and no file is made for it. What Buffer
-/// did is already decided, so a failure here is a note, never the
-/// command's result.
-fn settle_record(ctx: &Ctx, asset_id: &str, change: impl FnOnce(&History) -> Result<(), CliError>) {
-    let settled = config::update(&ctx.store_cfg, |cfg| {
-        for name in cfg.profiles.names() {
-            let history = history_of(ctx, cfg, name)?;
-            let holds = history
-                .records()
-                .is_ok_and(|all| all.iter().any(|r| r.asset_id == asset_id));
-            if holds {
-                return change(&history);
-            }
-        }
-        Ok(())
+/// Change the post's record after Buffer answered. With the profile removed
+/// meanwhile there is none, and no file is made for it. What Buffer did is
+/// already decided, so a failure here is a note, never the command's result.
+fn settle_record(ctx: &Ctx, change: impl FnOnce(&History) -> Result<(), CliError>) {
+    let settled = config::update(&ctx.store_cfg, |cfg| match ctx.still_here(cfg) {
+        Ok(_) => change(&history(ctx)?),
+        Err(_) => Ok(()),
     });
     if let Err(e) = settled {
         ctx.note(format!("The post history was not updated: {e}"));
@@ -129,7 +109,6 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
     // the network.
     let cfg = ctx.config()?;
     ctx.chosen_org(&cfg)?;
-    let entry = ctx.key_entry(&cfg)?;
     upload::check_video(&a.video)?;
     let text = caption(a)?;
     let due = due_at(a.at.as_deref(), crate::now() as i64)?;
@@ -259,7 +238,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
         post_id: None,
         created_at: pk_cli_core::dates::fmt_rfc3339(crate::now() as i64),
     };
-    record_before_sending(ctx, &entry, &record, a)?;
+    record_before_sending(ctx, &record, a)?;
 
     let new = NewPost {
         channel_id: &channel_id,
@@ -277,12 +256,12 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
             return Err(e);
         }
         Err(e) => {
-            settle_record(ctx, &asset_id, |h| h.remove(&asset_id));
+            settle_record(ctx, |h| h.remove(&asset_id));
             return Err(e);
         }
     };
     record.post_id = post["id"].as_str().map(str::to_string);
-    settle_record(ctx, &asset_id, |h| h.put(&record));
+    settle_record(ctx, |h| h.put(&record));
 
     let mut v = buffer::post_json(&post);
     v["channel_name"] = ch["name"].clone();
@@ -439,7 +418,7 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
     {
         Some(post) => {
             record.post_id = post["id"].as_str().map(str::to_string);
-            settle_record(ctx, &record.asset_id, |h| h.put(&record));
+            settle_record(ctx, |h| h.put(&record));
             emit_post(ctx, post);
             Ok(())
         }

@@ -7,6 +7,7 @@ mod support;
 mod support_bin;
 
 use assert_cmd::Command;
+use pk_cli_config::profile::{ProfileName, StoredProfile};
 use serde_json::Value;
 use support::{Stub, ASSET, INSTAGRAM, KEY, ORG, POST, TIKTOK};
 
@@ -102,6 +103,40 @@ impl World {
             .stdout
             .clone();
         serde_json::from_slice(&out).expect("one JSON error document")
+    }
+
+    /// The profile `name` as the config has it.
+    fn stored(&self, name: &str) -> StoredProfile {
+        let text = std::fs::read(self.dir.join("bfr/config.json")).unwrap();
+        let config: bfr::config::Config = serde_json::from_slice(&text).unwrap();
+        config
+            .profiles
+            .stored(&ProfileName::parse(name).unwrap())
+            .unwrap()
+    }
+
+    /// The file name of the profile `name`'s post history.
+    fn history_file(&self, name: &str) -> String {
+        bfr::history::file_name(&self.stored(name))
+    }
+
+    /// The files there are with a post history in them, sorted.
+    fn history_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.dir.join("bfr"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("history"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The key in the profile `name`'s vault entry.
+    fn stored_key(&self, name: &str) -> Option<String> {
+        bfr::store::Store::test_at(self.dir.join("bfr/vault"))
+            .key(&bfr::store::entry(&self.stored(name)).unwrap())
+            .unwrap()
+            .map(|k| k.expose().to_string())
     }
 
     /// A small file standing in for a video, and a caption file.
@@ -694,8 +729,7 @@ fn each_profile_has_its_own_key_organization_and_history() {
         serde_json::from_slice(&out).unwrap()
     };
     create(&mut w.bfr());
-    assert!(w.dir.join("bfr/history-work.json").exists());
-    assert!(!w.dir.join("bfr/history.json").exists());
+    assert_eq!(w.history_files(), [w.history_file("work")]);
 
     // A second brand's profile: no key until it logs in, then its own.
     w.bare()
@@ -735,7 +769,10 @@ fn each_profile_has_its_own_key_organization_and_history() {
     // under `home` without --again, and lands in home's history.
     let v = create(&mut w.as_profile("home"));
     assert_eq!(v["id"], POST);
-    assert!(w.dir.join("bfr/history-home.json").exists());
+    assert_eq!(
+        w.history_files(),
+        [w.history_file("home"), w.history_file("work")]
+    );
     let config = std::fs::read_to_string(w.dir.join("bfr/config.json")).unwrap();
     let config: Value = serde_json::from_str(&config).unwrap();
     assert_eq!(config["profiles"]["work"]["organization"], ORG);
@@ -777,42 +814,82 @@ const RENAME: &[&str] = &["profiles", "rename", "work", "brand2"];
 const REMOVE: &[&str] = &["profiles", "remove", "work", "--force"];
 
 #[test]
-fn a_profile_renamed_or_removed_during_the_upload_stops_the_post() {
-    for change in [RENAME, REMOVE] {
-        let w = World::new();
-        let (video, caption) = w.media();
-        w.meanwhile("upload", change);
-        let e = w.fails(&create_args(&video, &caption), 2);
-        assert!(
-            e["error"]["remedy"]
-                .as_str()
-                .unwrap()
-                .contains("no post was made"),
-            "{e}"
-        );
-        assert!(!w.stub.uploads().is_empty());
-        assert!(w.stub.ops("CreatePost").is_empty(), "{change:?}");
-        assert!(w.history("history-work.json").is_none(), "{change:?}");
-        assert!(w.history("history-brand2.json").is_none(), "{change:?}");
-    }
+fn a_profile_removed_during_the_upload_stops_the_post() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    w.meanwhile("upload", REMOVE);
+    let e = w.fails(&create_args(&video, &caption), 2);
+    let error = &e["error"];
+    assert!(
+        error["message"].as_str().unwrap().contains("profile"),
+        "{e}"
+    );
+    assert!(
+        error["remedy"]
+            .as_str()
+            .unwrap()
+            .contains("no post was made"),
+        "{e}"
+    );
+    assert!(!w.stub.uploads().is_empty());
+    assert!(w.stub.ops("CreatePost").is_empty());
+    assert!(w.history_files().is_empty());
 }
 
 #[test]
-fn a_rename_while_buffer_makes_the_post_takes_its_record_along() {
-    let w = World::new();
-    let (video, caption) = w.media();
-    w.meanwhile("CreatePost", RENAME);
-    let v = w.json(&create_args(&video, &caption));
-    assert_eq!(v["id"], POST);
-    assert!(w.history("history-work.json").is_none());
-    let h = w.history("history-brand2.json").unwrap();
-    assert_eq!(h[0]["post_id"], POST);
-    // Under its new name the profile knows the video was posted.
-    w.as_profile("brand2")
-        .args(create_args(&video, &caption))
-        .assert()
-        .code(2);
-    assert_eq!(w.stub.ops("CreatePost").len(), 1);
+fn a_rename_during_a_post_leaves_its_record_with_the_profile() {
+    for on in ["upload", "CreatePost"] {
+        let w = World::new();
+        let (video, caption) = w.media();
+        let file = w.history_file("work");
+        w.meanwhile(on, RENAME);
+        let v = w.json(&create_args(&video, &caption));
+        assert_eq!(v["id"], POST);
+        assert_eq!(w.history_file("brand2"), file);
+        assert_eq!(w.history_files(), [file.as_str()]);
+        assert_eq!(w.history(&file).unwrap()[0]["post_id"], POST);
+        // Under its new name the profile knows the video was posted.
+        w.as_profile("brand2")
+            .args(create_args(&video, &caption))
+            .assert()
+            .code(2);
+        assert_eq!(w.stub.ops("CreatePost").len(), 1);
+    }
+}
+
+/// A login whose profile was removed and added again while Buffer answered
+/// stores its key for neither; one whose profile was renamed stores it.
+#[test]
+fn a_login_stores_its_key_only_for_the_profile_it_started_for() {
+    let login = |w: &World, code: i32| -> Value {
+        let out = w
+            .bfr()
+            .args(["auth", "login", "--stdin", "--json"])
+            .write_stdin(KEY)
+            .assert()
+            .code(code);
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+    let w = World::empty();
+    w.meanwhile("Account", RENAME);
+    assert_eq!(login(&w, 0)["profile"], "brand2");
+    assert_eq!(w.stored_key("brand2").as_deref(), Some(KEY));
+
+    let w = World::empty();
+    let (mut remove, mut add) = (w.bare(), w.bare());
+    remove.args(REMOVE);
+    add.args(["profiles", "add", "work"]);
+    w.stub.set(|s| {
+        let replace = move || {
+            remove.assert().success();
+            add.assert().success();
+        };
+        s.during = Some(("Account", Box::new(replace)));
+    });
+    login(&w, 2);
+    assert_eq!(w.stored_key("work"), None);
+    let vault = bfr::store::Store::test_at(w.dir.join("bfr/vault"));
+    assert!(vault.vault().names().unwrap().is_empty());
 }
 
 #[test]
@@ -822,7 +899,7 @@ fn a_remove_while_buffer_makes_the_post_leaves_no_history_behind() {
     w.meanwhile("CreatePost", REMOVE);
     let v = w.json(&create_args(&video, &caption));
     assert_eq!(v["id"], POST);
-    assert!(w.history("history-work.json").is_none());
+    assert!(w.history_files().is_empty());
 }
 
 /// Two runs of one post at once: the one that gets to send second finds the
@@ -849,12 +926,7 @@ fn a_login_that_cannot_record_the_account_keeps_the_earlier_key() {
     use std::os::unix::fs::PermissionsExt;
     let w = World::empty();
     let dir = w.dir.join("bfr");
-    let stored = || {
-        bfr::store::Store::test_at(dir.join("vault"))
-            .key("work/api-key")
-            .unwrap()
-            .map(|k| k.expose().to_string())
-    };
+    let stored = || w.stored_key("work");
     let mode = |m: u32| {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
     };
@@ -897,24 +969,96 @@ fn world_of_0_1(signed_in: bool) -> (World, String, String) {
     }
     std::fs::write(
         bfr_dir.join("config.json"),
-        format!(r#"{{"organization": "{ORG}"}}"#),
+        support::fixture("../upgrade/config-0.1.json"),
     )
     .unwrap();
-    let sha = bfr::history::file_sha256(std::path::Path::new(&video)).unwrap();
+    write_history(&w, "history.json", &video, ASSET);
+    (w, video, caption)
+}
+
+/// A post history of `video`, sent to the TikTok channel.
+fn write_history(w: &World, file: &str, video: &str, asset: &str) {
+    let sha = bfr::history::file_sha256(std::path::Path::new(video)).unwrap();
     std::fs::write(
-        bfr_dir.join("history.json"),
+        w.dir.join("bfr").join(file),
         serde_json::to_string(&serde_json::json!([{
             "video": "aurora.mp4",
             "sha256": sha,
             "channel_id": TIKTOK,
-            "asset_id": ASSET,
+            "asset_id": asset,
             "post_id": POST,
             "created_at": "2026-12-10T15:00:00Z",
         }]))
         .unwrap(),
     )
     .unwrap();
+}
+
+/// What a build with profiles from before storage names left: `work`, which
+/// adopted the key stored before profiles, and `home`, both signed in and
+/// with `video` in their histories.
+fn world_with_profiles() -> (World, String, String) {
+    let (w, video, caption) = world_of_0_1(true);
+    std::fs::write(
+        w.dir.join("bfr/config.json"),
+        support::fixture("../upgrade/config-profiles.json"),
+    )
+    .unwrap();
+    bfr::store::Store::test_at(w.dir.join("bfr/vault"))
+        .set_key("home/api-key", &pk_cli_secrets::Secret::new(KEY))
+        .unwrap();
+    write_history(&w, "history-home.json", &video, ASSET);
     (w, video, caption)
+}
+
+/// Each profile finds its key, organization and history where an earlier
+/// build left them, also once renamed, with no new sign-in.
+#[test]
+fn what_an_earlier_build_with_profiles_left_keeps_working() {
+    let (w, video, caption) = world_with_profiles();
+    let check = |name: &str, entry: &str, org: &str, file: &str| {
+        let out = w
+            .as_profile(name)
+            .args(["auth", "status", "--json"])
+            .assert()
+            .success();
+        let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(v["authenticated"], true, "{v}");
+        assert_eq!(v["account"], org, "{v}");
+        assert_eq!(bfr::store::entry(&w.stored(name)).unwrap(), entry);
+        assert_eq!(w.history_file(name), file);
+        w.as_profile(name)
+            .args(create_args(&video, &caption))
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains(POST));
+    };
+    let home_org = "000000000000000000000b02";
+    check("work", "api-key", ORG, "history.json");
+    check("home", "home/api-key", home_org, "history-home.json");
+    assert!(w.stub.uploads().is_empty());
+
+    for (from, to) in [("work", "brand1"), ("home", "brand2")] {
+        w.bare()
+            .args(["profiles", "rename", from, to])
+            .assert()
+            .success();
+    }
+    check("brand1", "api-key", ORG, "history.json");
+    check("brand2", "home/api-key", home_org, "history-home.json");
+    assert_eq!(w.history_files(), ["history-home.json", "history.json"]);
+
+    // A new `home` has none of it, and removing it leaves the renamed one's.
+    let home = |args: &[&str]| {
+        w.bare().args(args).assert().success();
+    };
+    home(&["profiles", "add", "home"]);
+    assert_eq!(w.stored_key("home"), None);
+    home(&["profiles", "remove", "home", "--force"]);
+    check("brand2", "home/api-key", home_org, "history-home.json");
+    home(&["profiles", "remove", "brand2", "--force"]);
+    assert_eq!(w.history_files(), ["history.json"]);
+    check("brand1", "api-key", ORG, "history.json");
 }
 
 impl World {
@@ -949,7 +1093,7 @@ fn the_adopted_profile_keeps_the_earlier_history_for_its_duplicate_guard() {
     // ...and the post is found by its file.
     let got = w.json(&["posts", "get", "--video", &video]);
     assert_eq!(got["id"], POST);
-    assert!(!w.dir.join("bfr/history-work.json").exists());
+    assert_eq!(w.history_files(), ["history.json"]);
 }
 
 /// Signed out of 0.1 before the upgrade: the history alone is adopted, and

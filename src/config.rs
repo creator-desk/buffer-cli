@@ -6,7 +6,7 @@
 //! it is still read for the profile that adopted the earlier sign-in, and
 //! moves under that profile the first time its settings are written.
 
-use pk_cli_config::profile::{ProfileName, Profiles};
+use pk_cli_config::profile::{ProfileName, Profiles, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::private_file::{self, Replace};
 use pk_cli_core::CliError;
@@ -40,6 +40,14 @@ impl Config {
     /// Whether `name` adopted the sign-in kept from before profiles.
     pub fn is_adopted(&self, name: &ProfileName) -> bool {
         self.profiles.legacy_owner() == Some(name)
+    }
+
+    /// Whether the profile that adopted it is `stored`, whatever its name is
+    /// now.
+    pub fn adopted_by(&self, stored: &StoredProfile) -> bool {
+        self.profiles
+            .holder(stored)
+            .is_ok_and(|name| self.is_adopted(&name))
     }
 
     /// `name`'s settings; for the adopted profile, the top-level ones it had
@@ -87,17 +95,17 @@ pub fn update<R>(
     })
 }
 
-/// [`update`] for a change that forgets `name`'s account (`auth logout
+/// [`update`] for a change that forgets `gone`'s account (`auth logout
 /// --forget`, `profiles remove`). For the adopted profile the copy kept
 /// from before profiles holds the same account's organization, so it goes
 /// too, and none is made.
 pub fn forget_account<R>(
     store: &ConfigStore,
-    name: &ProfileName,
+    gone: &StoredProfile,
     change: impl FnOnce(&mut Config) -> Result<R, CliError>,
 ) -> Result<R, CliError> {
     store.update(|cfg: &mut Config| {
-        let adopted = cfg.is_adopted(name);
+        let adopted = cfg.adopted_by(gone);
         let result = change(cfg)?;
         if adopted {
             let copy = copy_path(store)?;

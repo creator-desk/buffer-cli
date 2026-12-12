@@ -36,8 +36,9 @@ pub fn run(ctx: &Ctx, cmd: &ConfigCmd) -> Result<(), CliError> {
         ConfigCmd::Show => {
             let cfg = ctx.config()?;
             match &ctx.profile {
-                Some(name) => {
-                    let v = settings_json(name.as_str(), &ctx.settings(&cfg)?)?;
+                Some(_) => {
+                    let name = ctx.still_here(&cfg)?;
+                    let v = settings_json(name.as_str(), &cfg.settings(&name)?)?;
                     output::emit(ctx.json(), SETTINGS_SCHEMA, v, |v| output::kv(v, 0));
                 }
                 None => {
@@ -48,15 +49,15 @@ pub fn run(ctx: &Ctx, cmd: &ConfigCmd) -> Result<(), CliError> {
             }
         }
         ConfigCmd::Set { key, value } => {
-            let settings = ctx.update_settings(None, |s| s.set(key, value))?;
-            let v = settings_json(ctx.profile()?.as_str(), &settings)?;
+            let (name, settings) = ctx.update_settings(|s| s.set(key, value))?;
+            let v = settings_json(name.as_str(), &settings)?;
             output::emit(ctx.json(), SETTINGS_SCHEMA, v, |_| {
                 ctx.note(format!("{key} set"))
             });
         }
         ConfigCmd::Unset { key } => {
-            let settings = ctx.update_settings(None, |s| s.unset(key))?;
-            let v = settings_json(ctx.profile()?.as_str(), &settings)?;
+            let (name, settings) = ctx.update_settings(|s| s.unset(key))?;
+            let v = settings_json(name.as_str(), &settings)?;
             output::emit(ctx.json(), SETTINGS_SCHEMA, v, |_| {
                 ctx.note(format!("{key} removed"))
             });

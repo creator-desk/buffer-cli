@@ -32,9 +32,10 @@ profiles. `--help`, `--version`, `info`, `profiles …`, `config path`,
 ```sh
 bfr profiles add work              # one per Buffer account
 bfr profiles list
-bfr profiles rename work brand1    # moves its key and history
+bfr profiles rename work brand1    # keeps its key, settings and history
 bfr profiles remove brand1 --force # removes its key, settings and history
 bfr profiles adopt work            # the key stored before profiles becomes `work`
+bfr profiles leftovers             # keys and histories no profile has
 ```
 
 Coming from 0.1, `adopt` before you add a profile for the same account: a
@@ -43,6 +44,14 @@ says so while the earlier key or history belongs to no profile.
 
 A profile keeps its own key, its own organization setting and its own post
 history. A second brand with its own Buffer account is a second profile.
+
+The key and the history are kept under the profile's storage name, which it
+gets when it is added and keeps through renames. A profile removed and added
+again under the same name is a new one, with neither. A profile made before
+storage names is kept under the name it had then, and works as it is.
+`profiles leftovers` lists what is kept under a storage name no profile of
+this config has, and `--remove <STORAGE_NAME>` removes it. Another
+`--config` may have a profile stored there.
 
 ## Sign in
 

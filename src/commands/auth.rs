@@ -9,8 +9,8 @@ use super::Ctx;
 use crate::buffer;
 use crate::cli::{AuthCmd, LoginCmd, StatusArgs};
 use crate::client::Client;
-use crate::store::{self, Source};
-use crate::BIN;
+use crate::config::Settings;
+use crate::store;
 
 pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
     match cmd {
@@ -18,12 +18,13 @@ pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
         AuthCmd::Status(a) => status(ctx, a),
         AuthCmd::Logout(a) => logout(ctx, a.forget),
         AuthCmd::SetCredential(a) => {
+            let entry = ctx.key_entry(&ctx.config()?)?;
             let store = ctx.store()?;
-            if store.has_key()? && !a.overwrite {
+            if store.has_key(&entry)? && !a.overwrite {
                 return Err(already_stored());
             }
             let key = clean(a.source.read(None)?)?;
-            store.set_key(&key)?;
+            store.set_key(&entry, &key)?;
             output::emit(
                 ctx.json(),
                 "auth-login",
@@ -72,12 +73,16 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
             "no API key given: pipe it in with --stdin, or name a variable with --from-env".into(),
         )
         .with_remedy(format!(
-            "create a key at https://publish.buffer.com/settings/api, then `pbpaste | {BIN} \
-             auth login --stdin`"
+            "create a key at https://publish.buffer.com/settings/api, then `pbpaste | {} \
+             auth login --stdin`",
+            crate::bfr()
         )));
     }
+    let name = ctx.profile()?;
+    let mut cfg = ctx.config()?;
+    let entry = ctx.key_entry(&cfg)?;
     let store = ctx.store()?;
-    if store.has_key()? && !args.overwrite {
+    if store.has_key(&entry)? && !args.overwrite {
         return Err(already_stored());
     }
     let prompt = if explicit {
@@ -88,7 +93,7 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
     let key = clean(args.source.read(prompt)?)?;
 
     if args.no_verify {
-        store.set_key(&key)?;
+        store.set_key(&entry, &key)?;
         output::emit(
             ctx.json(),
             "auth-login",
@@ -104,19 +109,20 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
     let client = Client::new(&transport, ctx.api_root(), Secret::new(key.expose()))
         .verbose(ctx.common.verbose);
     let account = buffer::account(&client)?;
-    store.set_key(&key)?;
+    store.set_key(&entry, &key)?;
 
     let orgs = buffer::organizations(&account);
-    let mut cfg = ctx.config()?;
-    let still_reached = cfg
+    let mut settings = cfg.settings(name)?;
+    let still_reached = settings
         .organization
         .as_deref()
         .is_some_and(|id| orgs.iter().any(|o| o["id"] == id));
     if !still_reached {
-        cfg.organization = match orgs.as_slice() {
+        settings.organization = match orgs.as_slice() {
             [one] => one["id"].as_str().map(str::to_string),
             _ => None,
         };
+        cfg.set_settings(name, &settings)?;
         ctx.save_config(&cfg)?;
     }
     output::emit(
@@ -125,17 +131,19 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
         json!({
             "stored": true,
             "verified": true,
-            "organization": cfg.organization,
+            "profile": name.as_str(),
+            "organization": settings.organization,
             "organizations": orgs,
         }),
         |v| {
+            let bfr = crate::bfr();
             println!("API key stored; Buffer accepted it.");
             match v["organization"].as_str() {
                 Some(id) => println!("Organization: {id}"),
                 None if orgs.is_empty() => println!("The key reaches no organization."),
                 None => println!(
-                    "The key reaches {} organizations: pick one with `{BIN} config set \
-                     organization <ID>` (`{BIN} account` lists them).",
+                    "The key reaches {} organizations: pick one with `{bfr} config set \
+                     organization <ID>` (`{bfr} account` lists them).",
                     orgs.len()
                 ),
             }
@@ -145,19 +153,18 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
 }
 
 fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
+    store::refuse_env_key()?;
     let cfg = ctx.config()?;
-    let env = store::env_key().is_some();
-    let stored = ctx.store()?.has_key()?;
-    let mut st = AuthStatus::new(true, env || stored, AuthMethod::Password);
+    let stored = ctx.store()?.has_key(&ctx.key_entry(&cfg)?)?;
+    let mut st = AuthStatus::new(true, stored, AuthMethod::Password);
     st.credential_in_keychain = Some(stored);
     st.account = ctx.chosen_org(&cfg)?;
     let mut v = st.to_json();
-    match (env, stored) {
-        (true, _) => v["key_source"] = Source::Env.as_str().into(),
-        (false, true) => v["key_source"] = Source::Vault.as_str().into(),
-        (false, false) => {}
+    v["profile"] = ctx.profile()?.as_str().into();
+    if stored {
+        v["key_source"] = "keychain".into();
     }
-    if a.check && (env || stored) {
+    if a.check && stored {
         let transport = ctx.transport()?;
         let client = ctx.client(&transport)?;
         match buffer::account(&client) {
@@ -178,11 +185,11 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
     }
     output::emit(ctx.json(), "auth-status", v, |v| {
         let yes = |b: bool| if b { "yes" } else { "no" };
+        println!("Profile:       {}", v["profile"].as_str().unwrap_or(""));
         println!("Authenticated: {}", yes(v["authenticated"] == true));
         println!(
             "API key:       {}",
             match v["key_source"].as_str() {
-                Some("env") => "from BFR_API_KEY",
                 Some(_) => "stored in the keychain vault",
                 None => "none stored",
             }
@@ -201,33 +208,57 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
             );
         }
         if v["authenticated"] != true {
-            println!("Next:          `{BIN} auth login --stdin` with the key on standard input");
+            println!(
+                "Next:          `{} auth login --stdin` with the key on standard input",
+                crate::bfr()
+            );
         }
     });
     Ok(())
 }
 
+/// `auth logout`: the profile's key; with `--forget` its settings too, and
+/// the vault (its keychain key and any entry that does not decrypt) once no
+/// other profile keeps a key in it. Other profiles are never touched.
 fn logout(ctx: &Ctx, forget: bool) -> Result<(), CliError> {
+    let name = ctx.profile()?;
+    let mut cfg = ctx.config()?;
     let store = ctx.store()?;
-    let removed = store.delete_key()?;
+    let removed = store.delete_key(&ctx.key_entry(&cfg)?)?;
     let mut cleared = 0;
+    let mut vault_kept = false;
     if forget {
-        cleared = store.clear()?;
-        ctx.store_cfg.clear()?;
+        cfg.set_settings(name, &Settings::default())?;
+        ctx.save_config(&cfg)?;
+        // Whether another profile keeps a key, by its entry's file: no
+        // keychain read.
+        let mut others = false;
+        for other in cfg.profiles.names().filter(|n| *n != name) {
+            others |= store.has_key(&store::entry(&cfg.profiles, other))?;
+        }
+        if others {
+            vault_kept = true;
+        } else {
+            cleared = store.clear()?;
+        }
     }
     output::emit(
         ctx.json(),
         "auth-logout",
-        json!({"removed": removed, "forgot": forget, "entries_cleared": cleared}),
+        json!({
+            "profile": name.as_str(),
+            "removed": removed,
+            "forgot": forget,
+            "entries_cleared": cleared,
+            "vault_kept": vault_kept,
+        }),
         |_| {
             ctx.note(match (removed, forget) {
                 (true, false) => "API key removed. It still works at Buffer until it is deleted at https://publish.buffer.com/settings/api.",
-                (false, false) => "No API key was stored.",
-                (_, true) => "API key, vault key and settings removed.",
+                (false, false) => "No API key was stored for this profile.",
+                (_, true) if vault_kept => "API key and the profile's settings removed; the vault's key stays for the other profiles.",
+                (_, true) => "API key, the profile's settings and the vault's key removed.",
             });
-            if store::env_key().is_some() {
-                ctx.note("BFR_API_KEY is still set in this shell and still works.");
-            }
         },
     );
     Ok(())

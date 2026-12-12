@@ -13,7 +13,7 @@ use crate::cli::{CreateArgs, GetArgs, ListArgs, PostsCmd};
 use crate::client::{Client, OUTCOME_UNKNOWN};
 use crate::history::{self, History, Record};
 use crate::upload::{self, Uploader};
-use crate::{config, time, BIN};
+use crate::{config, time};
 
 /// The longest caption TikTok takes with a video, in characters.
 pub const TIKTOK_CAPTION_MAX: usize = 2200;
@@ -31,7 +31,12 @@ pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
 }
 
 fn history(ctx: &Ctx) -> Result<History, CliError> {
-    Ok(History::beside(&ctx.store_cfg.path()?))
+    let cfg = ctx.config()?;
+    let name = ctx.profile()?;
+    Ok(History::beside(
+        &ctx.store_cfg.path()?,
+        &history::file_name(name.as_str(), cfg.is_adopted(name)),
+    ))
 }
 
 /// The caption from --caption or --caption-file, trailing newlines dropped.
@@ -63,6 +68,7 @@ fn due_at(at: Option<&str>, now: i64) -> Result<Option<String>, CliError> {
 }
 
 fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
+    let bfr = crate::bfr();
     // Everything that can be checked here is checked before the keychain or
     // the network.
     let cfg = ctx.config()?;
@@ -235,7 +241,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
             None => println!("Buffer publishes it from the queue."),
         }
         println!(
-            "`{BIN} posts get {}` shows its status and, once sent, its link.",
+            "`{bfr} posts get {}` shows its status and, once sent, its link.",
             v["id"].as_str().unwrap_or("")
         );
     });
@@ -243,6 +249,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
 }
 
 fn sent_before(r: &Record, video: &Path) -> CliError {
+    let bfr = crate::bfr();
     match &r.post_id {
         Some(id) => CliError::Usage(format!(
             "{} went to channel {} before, as post {id} ({})",
@@ -251,7 +258,7 @@ fn sent_before(r: &Record, video: &Path) -> CliError {
             r.created_at
         ))
         .with_remedy(format!(
-            "`{BIN} posts get {id}` shows it; pass --again to post it once more"
+            "`{bfr} posts get {id}` shows it; pass --again to post it once more"
         )),
         None => CliError::Usage(format!(
             "{} was sent to channel {} before ({}) and Buffer never confirmed the post",
@@ -260,7 +267,7 @@ fn sent_before(r: &Record, video: &Path) -> CliError {
             r.created_at
         ))
         .with_remedy(format!(
-            "`{BIN} posts get --video {}` looks for it; pass --again to send it anyway",
+            "`{bfr} posts get --video {}` looks for it; pass --again to send it anyway",
             video.display()
         )),
     }
@@ -274,6 +281,7 @@ fn wait_ready<T: Transport>(
     org: &str,
     id: &str,
 ) -> Result<(), CliError> {
+    let bfr = crate::bfr();
     let mut wait = Duration::from_secs(5);
     let mut waited = Duration::ZERO;
     while waited < Duration::from_secs(300) {
@@ -304,10 +312,11 @@ fn wait_ready<T: Transport>(
     Err(CliError::Upstream(format!(
         "Buffer was still processing the video after five minutes (asset {id})"
     ))
-    .with_remedy(format!("`{BIN} media get {id}` shows when it is ready")))
+    .with_remedy(format!("`{bfr} media get {id}` shows when it is ready")))
 }
 
 fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
+    let bfr = crate::bfr();
     let cfg = ctx.config()?;
     ctx.chosen_org(&cfg)?;
     if let Some(id) = &a.id {
@@ -383,7 +392,7 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
             record.created_at
         ))
         .with_remedy(format!(
-            "send it again with `{BIN} posts create ... --again`"
+            "send it again with `{bfr} posts create ... --again`"
         ))),
     }
 }

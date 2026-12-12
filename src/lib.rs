@@ -15,6 +15,23 @@ pub mod upload;
 pub const BIN: &str = "bfr";
 pub const REPO: &str = "piekstra/buffer-cli";
 
+static PROFILE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Record the profile this run acts on, so the commands a message names
+/// carry it. Set once, after `--profile` is checked.
+pub fn set_profile(name: &str) {
+    let _ = PROFILE.set(name.to_string());
+}
+
+/// `bfr --profile <NAME>`, the start of a command a message names: the
+/// run's profile when it has one, else the placeholder.
+pub fn bfr() -> String {
+    format!(
+        "{BIN} --profile {}",
+        PROFILE.get().map_or("<NAME>", String::as_str)
+    )
+}
+
 /// Unix seconds now.
 pub fn now() -> u64 {
     std::time::SystemTime::now()

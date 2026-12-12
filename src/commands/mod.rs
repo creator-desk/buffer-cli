@@ -7,11 +7,13 @@ pub mod channels;
 pub mod config;
 pub mod media;
 pub mod posts;
+pub mod profiles;
 pub mod setup;
 
 use std::path::PathBuf;
 
 use clap::CommandFactory;
+use pk_cli_config::profile::ProfileName;
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, CommonArgs, Reason};
 use pk_cli_http::BlockingTransport;
@@ -19,10 +21,10 @@ use pk_cli_secrets::Secret;
 use pk_cli_selfupdate::Updater;
 use serde_json::Value;
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, ConfigCmd};
 use crate::client::{self, Client};
-use crate::config::Config;
-use crate::store::{self, Source, Store};
+use crate::config::{Config, Settings};
+use crate::store::{self, Store};
 use crate::{buffer, upload, BIN, REPO};
 
 /// Points the API and the upload service at another root, for the tests and
@@ -30,9 +32,37 @@ use crate::{buffer, upload, BIN, REPO};
 /// never send the owner's real key elsewhere.
 pub const TEST_ROOT_ENV: &str = "BFR_TEST_ROOT";
 
-pub fn run(cli: &Cli) -> Result<(), CliError> {
-    let ctx = Ctx::new(cli.common.clone(), cli.config.clone(), cli.org.clone());
+/// Whether `command` touches a Buffer account or its key, and so needs
+/// `--profile`. `config show` takes one when given, to show that profile.
+fn needs_profile(cli: &Cli) -> bool {
     match &cli.command {
+        Command::Profiles(_)
+        | Command::SelfUpdate(_)
+        | Command::Completions { .. }
+        | Command::Info => false,
+        Command::Config(ConfigCmd::Path) => false,
+        Command::Config(ConfigCmd::Show) => cli.profile.profile.is_some(),
+        Command::Auth(_)
+        | Command::Account
+        | Command::Channels(_)
+        | Command::Media(_)
+        | Command::Posts(_)
+        | Command::Limits
+        | Command::Api(_)
+        | Command::Config(_) => true,
+    }
+}
+
+pub fn run(cli: &Cli) -> Result<(), CliError> {
+    let mut ctx = Ctx::new(cli.common.clone(), cli.config.clone(), cli.org.clone());
+    if needs_profile(cli) {
+        // First, before any keychain read or request: no default profile.
+        let name = cli.profile.require(&ctx.config()?.profiles, BIN)?;
+        crate::set_profile(name.as_str());
+        ctx.profile = Some(name);
+    }
+    match &cli.command {
+        Command::Profiles(cmd) => profiles::run(&ctx, cmd),
         Command::Auth(cmd) => auth::run(&ctx, cmd),
         Command::Account => account::show(&ctx),
         Command::Channels(cmd) => channels::run(&ctx, cmd),
@@ -59,8 +89,12 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
 pub struct Ctx {
     pub common: CommonArgs,
     pub store_cfg: ConfigStore,
-    /// `--org` / `BFR_ORG`: the organization for this run.
+    /// `--org` / `BFR_ORG`: the organization for this run, within the
+    /// profile's account.
     pub org: Option<String>,
+    /// The profile `--profile` named, checked; set for every command that
+    /// touches an account.
+    pub profile: Option<ProfileName>,
 }
 
 impl Ctx {
@@ -69,6 +103,7 @@ impl Ctx {
             common,
             store_cfg: ConfigStore::new(BIN).with_override(config),
             org,
+            profile: None,
         }
     }
 
@@ -81,6 +116,23 @@ impl Ctx {
         if !self.common.quiet {
             eprintln!("{}", msg.as_ref());
         }
+    }
+
+    /// The profile this run acts on.
+    pub fn profile(&self) -> Result<&ProfileName, CliError> {
+        self.profile
+            .as_ref()
+            .ok_or_else(|| CliError::Other("this command ran without its profile".into()))
+    }
+
+    /// The profile's settings.
+    pub fn settings(&self, cfg: &Config) -> Result<Settings, CliError> {
+        cfg.settings(self.profile()?)
+    }
+
+    /// The vault entry holding the profile's key.
+    pub fn key_entry(&self, cfg: &Config) -> Result<String, CliError> {
+        Ok(store::entry(&cfg.profiles, self.profile()?))
     }
 
     pub fn config(&self) -> Result<Config, CliError> {
@@ -116,17 +168,18 @@ impl Ctx {
     }
 
     /// The organization given for this run (`--org`, `BFR_ORG`) or set in
-    /// the config, checked before the key is read. `None` when neither.
+    /// the profile's settings, checked before the key is read. `None` when
+    /// neither.
     pub fn chosen_org(&self, cfg: &Config) -> Result<Option<String>, CliError> {
         match &self.org {
             Some(o) => crate::config::check_id(o, "--org").map(Some),
-            None => Ok(cfg.organization.clone()),
+            None => Ok(self.settings(cfg)?.organization),
         }
     }
 
     /// The organization a command acts in: [`Ctx::chosen_org`], else the
-    /// key's one organization, read from Buffer and saved to the config so
-    /// the next run does not ask again.
+    /// key's one organization, read from Buffer and saved to the profile's
+    /// settings so the next run does not ask again.
     pub fn organization<T: pk_cli_core::transport::Transport>(
         &self,
         client: &Client<'_, T>,
@@ -140,7 +193,9 @@ impl Ctx {
         match orgs.as_slice() {
             [one] => {
                 let id = one["id"].as_str().unwrap_or_default().to_string();
-                cfg.organization = Some(id.clone());
+                let mut settings = self.settings(&cfg)?;
+                settings.organization = Some(id.clone());
+                cfg.set_settings(self.profile()?, &settings)?;
                 self.save_config(&cfg)?;
                 Ok(id)
             }
@@ -148,24 +203,25 @@ impl Ctx {
         }
     }
 
-    /// The key and where it came from: `BFR_API_KEY`, else the vault.
-    /// Checks the vault holds one before reading its key, so a run with
-    /// nothing stored raises no keychain dialog.
-    pub fn key(&self) -> Result<(Secret, Source), CliError> {
-        if let Some(t) = store::env_key() {
-            return Ok((t, Source::Env));
-        }
+    /// The profile's key, from the vault. Checks the vault holds one before
+    /// reading its key, so a run with nothing stored raises no keychain
+    /// dialog.
+    pub fn key(&self) -> Result<Secret, CliError> {
+        store::refuse_env_key()?;
+        let entry = self.key_entry(&self.config()?)?;
         let not_logged_in = || {
-            CliError::Auth("no Buffer API key is stored".into())
-                .because(Reason::NoCredential)
-                .with_remedy(client::login_remedy())
+            CliError::Auth(format!(
+                "no Buffer API key is stored for profile `{}`",
+                self.profile.as_ref().map_or("", |p| p.as_str())
+            ))
+            .because(Reason::NoCredential)
+            .with_remedy(client::login_remedy())
         };
         let store = self.store()?;
-        if !store.has_key()? {
+        if !store.has_key(&entry)? {
             return Err(not_logged_in());
         }
-        let key = store.key()?.ok_or_else(not_logged_in)?;
-        Ok((key, Source::Vault))
+        store.key(&entry)?.ok_or_else(not_logged_in)
     }
 
     pub fn transport(&self) -> Result<BlockingTransport, CliError> {
@@ -177,7 +233,7 @@ impl Ctx {
         &self,
         transport: &'a BlockingTransport,
     ) -> Result<Client<'a, BlockingTransport>, CliError> {
-        let (key, _) = self.key()?;
+        let key = self.key()?;
         Ok(Client::new(transport, self.api_root(), key).verbose(self.common.verbose))
     }
 }

@@ -46,8 +46,9 @@ pub const LIMIT_REACHED: Reason = Reason::Provider("limit_reached");
 
 /// Buffer refused the key: wrong, revoked or expired.
 pub fn login_remedy() -> String {
+    let bfr = crate::bfr();
     format!(
-        "create a key at https://publish.buffer.com/settings/api and pipe it into `{BIN} auth \
+        "create a key at https://publish.buffer.com/settings/api and pipe it into `{bfr} auth \
          login --stdin`"
     )
 }
@@ -306,12 +307,13 @@ fn operation_name(query: &str) -> String {
 }
 
 fn unknown_outcome(detail: &str) -> CliError {
+    let bfr = crate::bfr();
     CliError::Upstream(format!(
         "Buffer did not confirm the change ({detail}); it may or may not have been made"
     ))
     .with_remedy(format!(
-        "look before sending it again: `{BIN} posts list --channel <CHANNEL>` shows the queue, \
-         and `{BIN} posts get --video <FILE>` finds a post by its video"
+        "look before sending it again: `{bfr} posts list --channel <CHANNEL>` shows the queue, \
+         and `{bfr} posts get --video <FILE>` finds a post by its video"
     ))
     .because(OUTCOME_UNKNOWN)
 }
@@ -448,7 +450,7 @@ fn rate_limited(resp: &HttpResponse, body: &Value) -> CliError {
         )),
         None => e.with_remedy(
             "try again later; every key and MCP connection on the account shares the limit \
-             (`bfr limits` shows what is left)",
+             (`bfr --profile <NAME> limits` shows what is left)",
         ),
     };
     e
@@ -469,7 +471,7 @@ pub fn mutation_error(payload: &Value) -> Option<CliError> {
         "UnauthorizedError" => CliError::Auth(what).because(Reason::Forbidden),
         "LimitReachedError" => CliError::Upstream(what).because(LIMIT_REACHED).with_remedy(
             "Buffer's plan limit: the free plan queues 10 posts per channel; wait for one to \
-             go out, or delete one (`bfr posts delete <ID>`)",
+             go out, or delete one (`bfr --profile <NAME> posts delete <ID>`)",
         ),
         "UnexpectedError" | "RestProxyError" => CliError::Upstream(what),
         _ => CliError::Usage(what).because(Reason::BadRequest),

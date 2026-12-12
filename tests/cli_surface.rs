@@ -24,7 +24,11 @@ fn tmp() -> std::path::PathBuf {
     dir
 }
 
-fn bfr_in(dir: &std::path::Path) -> Command {
+/// The test's config: profile `work`, with nothing stored.
+const PROFILE: &str = "work";
+
+/// `bfr` with nothing set up and no `--profile`.
+fn bare_in(dir: &std::path::Path) -> Command {
     let mut cmd = support_bin::command();
     cmd.env("BFR_KEYCHAIN_SERVICE", "piekstra.bfr.hermetic-tests")
         .env("XDG_CONFIG_HOME", dir)
@@ -36,8 +40,32 @@ fn bfr_in(dir: &std::path::Path) -> Command {
     cmd
 }
 
+/// `bfr --profile work` in `dir`, adding the profile when the config has
+/// none.
+fn bfr_in(dir: &std::path::Path) -> Command {
+    let config = dir.join("bfr").join("config.json");
+    if !config.exists() {
+        bare_in(dir)
+            .args(["profiles", "add", PROFILE])
+            .assert()
+            .success();
+    }
+    let mut cmd = bare_in(dir);
+    cmd.args(["--profile", PROFILE]);
+    cmd
+}
+
 fn bfr() -> Command {
     bfr_in(&tmp())
+}
+
+/// Store a key for the test's profile without checking it.
+fn stored_key(dir: &std::path::Path) {
+    bfr_in(dir)
+        .args(["auth", "set-credential", "--stdin"])
+        .write_stdin("synthetic-key\n")
+        .assert()
+        .success();
 }
 
 fn error_of(out: &assert_cmd::assert::Assert) -> Value {
@@ -55,6 +83,11 @@ fn media() -> (String, String) {
 }
 
 const COMMANDS: &[&str] = &[
+    "profiles list",
+    "profiles add",
+    "profiles rename",
+    "profiles remove",
+    "profiles adopt",
     "auth login",
     "auth status",
     "auth logout",
@@ -162,7 +195,9 @@ fn logged_out_status_reads_nothing_and_says_so() {
         .args(["auth", "status"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("auth login --stdin"));
+        .stdout(predicate::str::contains(
+            "bfr --profile work auth login --stdin",
+        ));
 }
 
 #[test]
@@ -184,7 +219,7 @@ fn a_read_without_a_key_is_exit_3_naming_login() {
             e["error"]["remedy"]
                 .as_str()
                 .unwrap()
-                .contains("auth login --stdin"),
+                .contains("bfr --profile work auth login --stdin"),
             "{e}"
         );
     }
@@ -274,13 +309,10 @@ fn bad_arguments_are_exit_2_before_any_read() {
         ],
         vec!["api".into()],
     ];
+    let keyed = tmp();
+    stored_key(&keyed);
     for args in cases {
-        let out = bfr()
-            .env("BFR_API_KEY", "synthetic-key")
-            .args(&args)
-            .arg("--json")
-            .assert()
-            .code(2);
+        let out = bfr_in(&keyed).args(&args).arg("--json").assert().code(2);
         let e = error_of(&out);
         assert_eq!(e["error"]["code"], "usage", "{args:?}: {e}");
     }
@@ -392,11 +424,22 @@ fn config_round_trips() {
     let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(v["schema"], "config/v1");
     assert_eq!(v["organization"], "000000000000000000000b01");
+    // Without --profile, the whole file: the setting is the profile's.
+    let out = bare_in(&dir)
+        .args(["config", "show", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert!(v.get("organization").is_none(), "{v}");
+    assert_eq!(
+        v["profiles"]["work"]["organization"],
+        "000000000000000000000b01"
+    );
     bfr_in(&dir)
         .args(["config", "unset", "organization"])
         .assert()
         .success();
-    let out = bfr_in(&dir)
+    let out = bare_in(&dir)
         .args(["config", "path", "--json"])
         .assert()
         .success();
@@ -406,10 +449,381 @@ fn config_round_trips() {
 
 #[test]
 fn the_unreachable_api_is_exit_5() {
-    let out = bfr()
-        .env("BFR_API_KEY", "synthetic-key")
-        .args(["account", "--json"])
-        .assert()
-        .code(5);
+    let dir = tmp();
+    stored_key(&dir);
+    let out = bfr_in(&dir).args(["account", "--json"]).assert().code(5);
     assert_eq!(error_of(&out)["error"]["code"], "upstream");
+}
+
+/// Every command that touches the account, without `--profile`.
+const ACCOUNT_COMMANDS: &[&[&str]] = &[
+    &["auth", "login", "--stdin"],
+    &["auth", "status"],
+    &["auth", "logout"],
+    &["auth", "set-credential", "--stdin"],
+    &["auth", "key"],
+    &["account"],
+    &["channels", "list"],
+    &["channels", "get", "tiktok"],
+    &["media", "upload", "clip.mp4"],
+    &["media", "get", "000000000000000000000e01"],
+    &[
+        "posts",
+        "create",
+        "--channel",
+        "tiktok",
+        "--video",
+        "clip.mp4",
+        "--caption",
+        "hi",
+        "--force",
+    ],
+    &["posts", "get", "000000000000000000000d01"],
+    &["posts", "list", "--channel", "tiktok"],
+    &["posts", "delete", "000000000000000000000d01", "--force"],
+    &["limits"],
+    &["api", "--query", "{ account { id } }"],
+    &["config", "set", "organization", "000000000000000000000b01"],
+    &["config", "unset", "organization"],
+];
+
+#[test]
+fn an_account_command_without_profile_is_exit_2_listing_the_profiles() {
+    let dir = tmp();
+    for name in ["work", "home"] {
+        bare_in(&dir)
+            .args(["profiles", "add", name])
+            .assert()
+            .success();
+    }
+    stored_key(&dir);
+    for args in ACCOUNT_COMMANDS {
+        let out = bare_in(&dir)
+            .args(*args)
+            .arg("--json")
+            .write_stdin("synthetic-key\n")
+            .assert()
+            .code(2);
+        let e = error_of(&out);
+        assert_eq!(e["error"]["code"], "usage", "{args:?}: {e}");
+        let text = e.to_string();
+        assert!(text.contains("--profile"), "{args:?}: {e}");
+        assert!(
+            text.contains("home") && text.contains("work"),
+            "{args:?}: {e}"
+        );
+        // And in text, on stderr.
+        bare_in(&dir)
+            .args(*args)
+            .write_stdin("synthetic-key\n")
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("--profile"))
+            .stderr(predicate::str::contains("home"));
+    }
+    // A lone profile is never picked either.
+    let lone = tmp();
+    bare_in(&lone)
+        .args(["profiles", "add", "work"])
+        .assert()
+        .success();
+    stored_key(&lone);
+    bare_in(&lone).args(["account", "--json"]).assert().code(2);
+}
+
+#[test]
+fn with_no_profile_configured_the_remedy_is_profiles_add() {
+    let out = bare_in(&tmp())
+        .args(["channels", "list", "--json"])
+        .assert()
+        .code(2);
+    let e = error_of(&out);
+    assert!(
+        e["error"]["remedy"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("bfr profiles add"),
+        "{e}"
+    );
+}
+
+#[test]
+fn an_unknown_or_malformed_profile_is_exit_2() {
+    let dir = tmp();
+    bare_in(&dir)
+        .args(["profiles", "add", "work"])
+        .assert()
+        .success();
+    for name in ["home", "Work", "a b", ""] {
+        bare_in(&dir)
+            .args(["--profile", name, "auth", "status", "--json"])
+            .assert()
+            .code(2);
+    }
+}
+
+#[test]
+fn profile_free_commands_run_without_profile() {
+    let dir = tmp();
+    bare_in(&dir).arg("--help").assert().success();
+    bare_in(&dir).arg("--version").assert().success();
+    bare_in(&dir).arg("info").assert().success();
+    bare_in(&dir)
+        .args(["completions", "zsh"])
+        .assert()
+        .success();
+    bare_in(&dir).args(["config", "path"]).assert().success();
+    bare_in(&dir)
+        .args(["config", "show", "--json"])
+        .assert()
+        .success();
+    let out = bare_in(&dir)
+        .args(["profiles", "list", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["schema"], "profile-list/v1");
+    assert_eq!(v["profiles"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn profiles_add_list_rename_remove() {
+    let dir = tmp();
+    let list = |dir: &std::path::Path| -> Vec<String> {
+        let out = bare_in(dir)
+            .args(["profiles", "list", "--json"])
+            .assert()
+            .success();
+        let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        v["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for name in ["work", "home"] {
+        bare_in(&dir)
+            .args(["profiles", "add", name])
+            .assert()
+            .success();
+    }
+    bare_in(&dir)
+        .args(["profiles", "add", "work"])
+        .assert()
+        .code(2);
+    bare_in(&dir)
+        .args(["profiles", "add", "Bad Name"])
+        .assert()
+        .code(2);
+    assert_eq!(list(&dir), ["home", "work"]);
+
+    // A key stored under `home` moves with a rename.
+    bare_in(&dir)
+        .args(["--profile", "home", "auth", "set-credential", "--stdin"])
+        .write_stdin("synthetic-key-0002\n")
+        .assert()
+        .success();
+    let out = bare_in(&dir)
+        .args(["profiles", "rename", "home", "brand2", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["schema"], "profile-change/v1");
+    assert_eq!(v["action"], "renamed");
+    assert_eq!(list(&dir), ["brand2", "work"]);
+    let status = |dir: &std::path::Path, name: &str| -> Value {
+        let out = bare_in(dir)
+            .args(["--profile", name, "auth", "status", "--json"])
+            .assert()
+            .success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+    assert_eq!(status(&dir, "brand2")["authenticated"], true);
+    assert_eq!(status(&dir, "brand2")["profile"], "brand2");
+    assert_eq!(status(&dir, "work")["authenticated"], false);
+
+    // Remove asks; without a terminal and without --force it cannot.
+    bare_in(&dir)
+        .args(["profiles", "remove", "brand2", "--json"])
+        .assert()
+        .code(6);
+    bare_in(&dir)
+        .args(["profiles", "remove", "brand2", "--force", "--json"])
+        .assert()
+        .success();
+    assert_eq!(list(&dir), ["work"]);
+    // Its key went with it: a profile added again under the name has none.
+    bare_in(&dir)
+        .args(["profiles", "add", "brand2"])
+        .assert()
+        .success();
+    assert_eq!(status(&dir, "brand2")["authenticated"], false);
+}
+
+#[test]
+fn adopt_names_the_key_stored_before_profiles() {
+    let dir = tmp();
+    // Nothing from before profiles: nothing to adopt.
+    bare_in(&dir)
+        .args(["profiles", "adopt", "work"])
+        .assert()
+        .code(2);
+
+    // What an earlier bfr left: the vault entry `api-key`, a top-level
+    // organization and history.json.
+    let bfr_dir = dir.join("bfr");
+    bfr::store::Store::test_at(bfr_dir.join("vault"))
+        .set_key(
+            "api-key",
+            &pk_cli_secrets::Secret::new("synthetic-key-0001"),
+        )
+        .unwrap();
+    std::fs::write(
+        bfr_dir.join("config.json"),
+        r#"{"organization": "000000000000000000000b01"}"#,
+    )
+    .unwrap();
+    std::fs::write(bfr_dir.join("history.json"), "[]").unwrap();
+
+    let out = bare_in(&dir)
+        .args(["profiles", "adopt", "work", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["action"], "adopted");
+    assert_eq!(v["name"], "work");
+    let out = bare_in(&dir)
+        .args(["profiles", "adopt", "work", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["action"], "unchanged");
+    bare_in(&dir)
+        .args(["profiles", "adopt", "other"])
+        .assert()
+        .code(2);
+
+    let out = bare_in(&dir)
+        .args(["--profile", "work", "auth", "status", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["authenticated"], true);
+    assert_eq!(v["account"], "000000000000000000000b01");
+
+    // A second profile has no key and no organization of its own.
+    bare_in(&dir)
+        .args(["profiles", "add", "home"])
+        .assert()
+        .success();
+    let out = bare_in(&dir)
+        .args(["--profile", "home", "auth", "status", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["authenticated"], false);
+    assert!(v["account"].is_null(), "{v}");
+
+    // Renaming the adopted profile moves nothing: the key stays `api-key`.
+    bare_in(&dir)
+        .args(["profiles", "rename", "work", "brand1"])
+        .assert()
+        .success();
+    let out = bare_in(&dir)
+        .args(["--profile", "brand1", "auth", "status", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["authenticated"], true);
+    assert!(bfr_dir.join("history.json").exists());
+
+    // Removing it removes the earlier key, organization and history.
+    bare_in(&dir)
+        .args(["profiles", "remove", "brand1", "--force"])
+        .assert()
+        .success();
+    assert!(!bfr_dir.join("history.json").exists());
+    let config = std::fs::read_to_string(bfr_dir.join("config.json")).unwrap();
+    assert!(!config.contains("000000000000000000000b01"), "{config}");
+    bare_in(&dir)
+        .args(["profiles", "adopt", "work"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn bfr_api_key_is_refused_by_name_where_a_key_is_read() {
+    let dir = tmp();
+    stored_key(&dir);
+    for args in [&["account", "--json"][..], &["auth", "status", "--json"]] {
+        let out = bfr_in(&dir)
+            .env("BFR_API_KEY", "synthetic-key")
+            .args(args)
+            .assert()
+            .code(2);
+        let e = error_of(&out);
+        assert!(
+            e["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("BFR_API_KEY"),
+            "{e}"
+        );
+        assert!(
+            e["error"]["remedy"]
+                .as_str()
+                .unwrap()
+                .contains("bfr --profile work auth login --from-env BFR_API_KEY"),
+            "{e}"
+        );
+    }
+    // The remedy itself works: login reads the variable it is told to.
+    let fresh = tmp();
+    bfr_in(&fresh)
+        .env("BFR_API_KEY", "synthetic-key")
+        .args([
+            "auth",
+            "set-credential",
+            "--from-env",
+            "BFR_API_KEY",
+            "--json",
+        ])
+        .assert()
+        .success();
+}
+
+#[test]
+fn logout_forget_keeps_the_vault_while_another_profile_has_a_key() {
+    let dir = tmp();
+    for name in ["work", "home"] {
+        bare_in(&dir)
+            .args(["profiles", "add", name])
+            .assert()
+            .success();
+        bare_in(&dir)
+            .args(["--profile", name, "auth", "set-credential", "--stdin"])
+            .write_stdin("synthetic-key\n")
+            .assert()
+            .success();
+    }
+    let out = bare_in(&dir)
+        .args(["--profile", "work", "auth", "logout", "--forget", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["removed"], true);
+    assert_eq!(v["vault_kept"], true);
+    let out = bare_in(&dir)
+        .args(["--profile", "home", "auth", "status", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["authenticated"], true);
+    let out = bare_in(&dir)
+        .args(["--profile", "home", "auth", "logout", "--forget", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["vault_kept"], false);
 }

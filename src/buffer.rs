@@ -6,7 +6,6 @@ use pk_cli_core::CliError;
 use serde_json::{json, Value};
 
 use crate::client::{mutation_error, Client};
-use crate::BIN;
 
 /// Buffer's `Service` values: a `--channel` given as one of these names the
 /// organization's one channel on that network.
@@ -200,6 +199,7 @@ pub fn resolve_channel<T: Transport>(
     org: Option<&str>,
     arg: &str,
 ) -> Result<Value, CliError> {
+    let bfr = crate::bfr();
     let wanted = arg.trim();
     if let Some(service) = SERVICES.iter().find(|s| s.eq_ignore_ascii_case(wanted)) {
         let org = org.ok_or_else(no_organization)?;
@@ -210,7 +210,7 @@ pub fn resolve_channel<T: Transport>(
             [] => Err(CliError::NotFound(format!(
                 "no {service} channel is connected to organization {org}"
             ))
-            .with_remedy(format!("`{BIN} channels list` shows the channels"))),
+            .with_remedy(format!("`{bfr} channels list` shows the channels"))),
             many => Err(CliError::Usage(format!(
                 "{} {service} channels are connected; name one by id: {}",
                 many.len(),
@@ -225,7 +225,7 @@ pub fn resolve_channel<T: Transport>(
     channel(c, &id).map_err(|e| {
         if e.exit_code() == 4 {
             CliError::NotFound(format!("no channel {id} in the key's organizations"))
-                .with_remedy(format!("`{BIN} channels list` shows the channels"))
+                .with_remedy(format!("`{bfr} channels list` shows the channels"))
         } else {
             e
         }
@@ -233,8 +233,9 @@ pub fn resolve_channel<T: Transport>(
 }
 
 pub fn no_organization() -> CliError {
+    let bfr = crate::bfr();
     CliError::Usage("no Buffer organization is chosen".into()).with_remedy(format!(
-        "`{BIN} account` lists them; `{BIN} config set organization <ID>`, or --org <ID>"
+        "`{bfr} account` lists them; `{bfr} config set organization <ID>`, or --org <ID>"
     ))
 }
 

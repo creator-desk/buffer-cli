@@ -40,14 +40,32 @@ impl World {
         w
     }
 
+    /// A config with profile `work` and nothing stored.
     fn empty() -> World {
-        World {
+        let w = World {
             dir: tmp(),
             stub: Stub::start(),
-        }
+        };
+        w.bare()
+            .args(["profiles", "add", "work"])
+            .assert()
+            .success();
+        w
     }
 
+    /// `bfr --profile work`.
     fn bfr(&self) -> Command {
+        self.as_profile("work")
+    }
+
+    fn as_profile(&self, name: &str) -> Command {
+        let mut cmd = self.bare();
+        cmd.args(["--profile", name]);
+        cmd
+    }
+
+    /// `bfr` without `--profile`.
+    fn bare(&self) -> Command {
         let mut cmd = support_bin::command();
         cmd.env("BFR_KEYCHAIN_SERVICE", "piekstra.bfr.hermetic-tests")
             .env("XDG_CONFIG_HOME", &self.dir)
@@ -576,23 +594,96 @@ fn api_passes_graphql_through() {
 }
 
 #[test]
-fn the_key_from_the_environment_wins_and_is_never_stored() {
-    let w = World::empty();
+fn each_profile_has_its_own_key_organization_and_history() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    let create = |cmd: &mut Command| -> Value {
+        let out = cmd
+            .args([
+                "posts",
+                "create",
+                "--channel",
+                "tiktok",
+                "--video",
+                &video,
+                "--caption-file",
+                &caption,
+                "--force",
+                "--json",
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&out).unwrap()
+    };
+    create(&mut w.bfr());
+    assert!(w.dir.join("bfr/history-work.json").exists());
+    assert!(!w.dir.join("bfr/history.json").exists());
+
+    // A second brand's profile: no key until it logs in, then its own.
+    w.bare()
+        .args(["profiles", "add", "home"])
+        .assert()
+        .success();
+    let out = w
+        .as_profile("home")
+        .args(["channels", "list", "--json"])
+        .assert()
+        .code(3)
+        .get_output()
+        .stdout
+        .clone();
+    let e: Value = serde_json::from_slice(&out).unwrap();
+    assert!(
+        e["error"]["remedy"]
+            .as_str()
+            .unwrap()
+            .contains("bfr --profile home auth login"),
+        "{e}"
+    );
     let v: Value = serde_json::from_slice(
-        &w.bfr()
-            .env("BFR_API_KEY", KEY)
-            .args(["auth", "status", "--json"])
+        &w.as_profile("home")
+            .args(["auth", "login", "--stdin", "--json"])
+            .write_stdin(format!("{KEY}\n"))
             .assert()
             .success()
             .get_output()
             .stdout,
     )
     .unwrap();
-    assert_eq!(v["key_source"], "env");
-    assert_eq!(v["credential_in_keychain"], false);
-    w.bfr()
+    assert_eq!(v["profile"], "home");
+    assert_eq!(v["organization"], ORG);
+
+    // The duplicate guard is per profile: the video `work` sent goes out
+    // under `home` without --again, and lands in home's history.
+    let v = create(&mut w.as_profile("home"));
+    assert_eq!(v["id"], POST);
+    assert!(w.dir.join("bfr/history-home.json").exists());
+    let config = std::fs::read_to_string(w.dir.join("bfr/config.json")).unwrap();
+    let config: Value = serde_json::from_str(&config).unwrap();
+    assert_eq!(config["profiles"]["work"]["organization"], ORG);
+    assert_eq!(config["profiles"]["home"]["organization"], ORG);
+    assert!(config.get("organization").is_none(), "{config}");
+}
+
+#[test]
+fn the_key_is_never_taken_from_the_environment() {
+    let w = World::empty();
+    let out = w
+        .bfr()
         .env("BFR_API_KEY", KEY)
         .args(["channels", "list", "--json"])
         .assert()
-        .success();
+        .code(2)
+        .get_output()
+        .stdout
+        .clone();
+    let e: Value = serde_json::from_slice(&out).unwrap();
+    assert!(e["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("BFR_API_KEY is no longer read"));
+    assert!(w.stub.ops("Channels").is_empty() && w.stub.ops("Account").is_empty());
 }

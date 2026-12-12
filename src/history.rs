@@ -1,5 +1,7 @@
-//! What this machine has sent to Buffer: one record per `posts create`, in
-//! `history.json` beside the config (owner-only). It keeps the same video
+//! What this machine has sent to Buffer: one record per `posts create`, per
+//! profile, beside the config (owner-only): `history-<profile>.json`, or
+//! `history.json`, the file from before profiles, for the profile that
+//! adopted the earlier sign-in. It keeps the same video
 //! from going to the same channel twice by accident, and lets `posts get
 //! --video` find a post by its file. A record is written with the asset id
 //! before `createPost` is sent, so a post whose creation was never confirmed
@@ -32,12 +34,17 @@ pub struct History {
 }
 
 impl History {
-    /// The history beside `config` (`~/.config/bfr/config.json`).
-    pub fn beside(config: &Path) -> History {
+    /// The history beside `config` (`~/.config/bfr/config.json`) named
+    /// `file` ([`file_name`]).
+    pub fn beside(config: &Path, file: &str) -> History {
         let dir = config.parent().unwrap_or(Path::new("."));
         History {
-            path: dir.join("history.json"),
+            path: dir.join(file),
         }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn records(&self) -> Result<Vec<Record>, CliError> {
@@ -97,6 +104,16 @@ impl History {
     }
 }
 
+/// The file name of `profile`'s history: the one from before profiles for
+/// the profile that adopted the earlier sign-in, else its own.
+pub fn file_name(profile: &str, adopted: bool) -> String {
+    if adopted {
+        "history.json".into()
+    } else {
+        format!("history-{profile}.json")
+    }
+}
+
 /// The SHA-256 of a file, in lowercase hex, read in 1 MiB pieces.
 pub fn file_sha256(path: &Path) -> Result<String, CliError> {
     let io = |e: std::io::Error| CliError::Usage(format!("reading {}: {e}", path.display()));
@@ -125,7 +142,9 @@ mod tests {
     fn records_are_added_replaced_and_found() {
         let dir = std::env::temp_dir().join(format!("bfr-history-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let h = History::beside(&dir.join("config.json"));
+        let h = History::beside(&dir.join("config.json"), &file_name("work", false));
+        assert!(h.path().ends_with("history-work.json"));
+        assert_eq!(file_name("work", true), "history.json");
         assert!(h.records().unwrap().is_empty());
         let mut r = Record {
             video: "aurora.mp4".into(),

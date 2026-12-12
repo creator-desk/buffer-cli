@@ -1,4 +1,6 @@
-//! `bfr config path|show|set|unset`.
+//! `bfr config path|show|set|unset`. `set` and `unset` change one profile's
+//! settings and need `--profile`; `show` prints the whole file, or with
+//! `--profile` that profile's settings; `path` needs none.
 
 use pk_cli_core::{output, CliError};
 use serde_json::json;
@@ -19,22 +21,29 @@ pub fn run(ctx: &Ctx, cmd: &ConfigCmd) -> Result<(), CliError> {
         }
         ConfigCmd::Show => {
             let cfg = ctx.config()?;
-            let v = to_json(&cfg)?;
+            let v = match &ctx.profile {
+                Some(_) => to_json(&ctx.settings(&cfg)?)?,
+                None => to_json(&cfg)?,
+            };
             output::emit(ctx.json(), "config", v, |v| output::kv(v, 0));
         }
         ConfigCmd::Set { key, value } => {
             let mut cfg = ctx.config()?;
-            cfg.set(key, value)?;
+            let mut settings = ctx.settings(&cfg)?;
+            settings.set(key, value)?;
+            cfg.set_settings(ctx.profile()?, &settings)?;
             ctx.save_config(&cfg)?;
-            output::emit(ctx.json(), "config", to_json(&cfg)?, |_| {
+            output::emit(ctx.json(), "config", to_json(&settings)?, |_| {
                 ctx.note(format!("{key} set"))
             });
         }
         ConfigCmd::Unset { key } => {
             let mut cfg = ctx.config()?;
-            cfg.unset(key)?;
+            let mut settings = ctx.settings(&cfg)?;
+            settings.unset(key)?;
+            cfg.set_settings(ctx.profile()?, &settings)?;
             ctx.save_config(&cfg)?;
-            output::emit(ctx.json(), "config", to_json(&cfg)?, |_| {
+            output::emit(ctx.json(), "config", to_json(&settings)?, |_| {
                 ctx.note(format!("{key} removed"))
             });
         }

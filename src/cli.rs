@@ -4,20 +4,30 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
+use pk_cli_config::profile::command::ProfilesCommand;
+use pk_cli_config::profile::ProfileArg;
 use pk_cli_core::CommonArgs;
 use pk_cli_selfupdate::SelfUpdateArgs;
 
 /// Buffer's public API from the command line: the channels, media uploads,
 /// and posts Buffer publishes on its own, TikTok included. Unofficial; not
 /// affiliated with or endorsed by Buffer.
+///
+/// Every command that touches a Buffer account needs `--profile <NAME>`:
+/// there is no default profile. `bfr profiles list` names them.
 #[derive(Parser, Debug)]
 #[command(name = "bfr", version, long_version = pk_cli_core::version!(), long_about = None)]
 pub struct Cli {
     #[command(flatten)]
     pub common: CommonArgs,
 
-    /// The Buffer organization to act in (default: the `organization`
-    /// setting, which `auth login` sets when the key reaches one).
+    #[command(flatten)]
+    pub profile: ProfileArg,
+
+    /// The Buffer organization to act in, within the profile's account
+    /// (default: the profile's `organization` setting, which `auth login`
+    /// sets when the key reaches one). BFR_ORG is read only under a named
+    /// --profile; it never picks one.
     #[arg(long, global = true, value_name = "ORG_ID", env = "BFR_ORG")]
     pub org: Option<String>,
 
@@ -31,6 +41,10 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// The profiles (one Buffer account each) this machine keeps: list, add,
+    /// rename, remove, adopt. Needs no --profile.
+    #[command(subcommand)]
+    Profiles(ProfilesCommand),
     /// The API key: store it, check it, remove it.
     #[command(subcommand)]
     Auth(AuthCmd),
@@ -50,7 +64,7 @@ pub enum Command {
     /// One GraphQL operation with the key: `bfr api --query '{ account { id
     /// } }'`. A mutation asks first unless --force.
     Api(ApiCmd),
-    /// Non-secret settings: organization.
+    /// Non-secret settings, per profile: organization.
     #[command(subcommand)]
     Config(ConfigCmd),
     /// Update to the latest release from GitHub.
@@ -67,11 +81,12 @@ pub enum AuthCmd {
     /// from standard input (--stdin), an environment variable (--from-env)
     /// or a hidden prompt, after Buffer accepts it.
     Login(LoginCmd),
-    /// Whether a key is stored (auth-status/v1). Reads no keychain item;
+    /// Whether the profile has a key stored (auth-status/v1). Reads no
+    /// keychain item;
     /// --check also asks Buffer whether it accepts the key.
     Status(StatusArgs),
-    /// Remove the stored key; --forget also removes the vault's key and the
-    /// settings.
+    /// Remove the profile's stored key; --forget also removes its settings,
+    /// and the vault's key once no other profile keeps a key.
     Logout(pk_cli_auth::LogoutArgs),
     /// Store a key without checking it with Buffer (--stdin or --from-env).
     SetCredential(pk_cli_auth::SetCredentialArgs),
@@ -250,12 +265,13 @@ pub struct ApiCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigCmd {
-    /// Print the resolved config file path.
+    /// Print the resolved config file path. Needs no --profile.
     Path,
-    /// Show the effective configuration.
+    /// Show the whole configuration, or with --profile that profile's
+    /// settings.
     Show,
-    /// Set a config key: organization.
+    /// Set one of the profile's settings: organization.
     Set { key: String, value: String },
-    /// Remove a config key.
+    /// Remove one of the profile's settings.
     Unset { key: String },
 }

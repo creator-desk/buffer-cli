@@ -190,8 +190,10 @@ Deleting a sent post leaves it on the network.
 
 ## The history and an unconfirmed post
 
-`posts create` writes `{video, sha256, channel_id, asset_id}` to
-`~/.config/bfr/history.json` after the upload and before `createPost`, then
+`posts create` writes `{video, sha256, channel_id, asset_id}` to the
+profile's history, `~/.config/bfr/history-<profile>.json` (`history.json`
+for the profile that adopted the key stored before profiles), after the
+upload and before `createPost`, then
 adds `post_id` once Buffer confirms. A refused post removes its record. A
 record without a `post_id` is a create Buffer never confirmed: `posts get
 --video` then reads the channel's newest 50 posts for one carrying the

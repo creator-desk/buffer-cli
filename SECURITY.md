@@ -4,16 +4,16 @@
 
 | What | Where |
 |---|---|
-| The organization commands act in | `~/.config/bfr/config.json` (owner-only) |
-| What this machine posted: file name, SHA-256, channel, asset and post ids | `~/.config/bfr/history.json` (owner-only) |
-| The Buffer API key | the vault entry `api-key` |
+| The profiles, and each one's organization | `~/.config/bfr/config.json` (owner-only) |
+| What this machine posted per profile: file name, SHA-256, channel, asset and post ids | `~/.config/bfr/history-<profile>.json`; `history.json` for the adopted profile (owner-only) |
+| Each profile's Buffer API key | the vault entry `<profile>/api-key`; the entry `api-key` for the profile that adopted the key stored before profiles |
 | The vault's key | the keychain, service `piekstra.bfr`, account `vault-key` |
 
 The vault is encrypted owner-only files under `~/.config/bfr/vault/`
 (cli-common's `pk_cli_auth::vault`). The key is read from standard input,
 an environment variable named with `--from-env`, or a hidden prompt; never
-from argv. `BFR_API_KEY`, when set, is used for that run instead of the
-vault and is never stored. Buffer's own CLI keeps its key in a plain
+from argv. No environment variable supplies the key, since one would choose
+the account whatever `--profile` says; `BFR_API_KEY` is refused by name. Buffer's own CLI keeps its key in a plain
 config file; bfr does not. Nothing secret goes into a log: `--verbose`
 prints the operation's name and the requests left, never the variables.
 
@@ -37,8 +37,10 @@ with a mutation asks first.
 
 ## Revoking
 
-`bfr auth logout` removes the key from this machine; `--forget` also
-removes the vault's key and the settings. A key is revoked at Buffer under
+`bfr --profile <NAME> auth logout` removes that profile's key from this
+machine; `--forget` also removes its settings, and the vault's key once no
+other profile keeps a key. `bfr profiles remove <NAME>` removes the profile
+with its key, settings and history. A key is revoked at Buffer under
 Settings, API (https://publish.buffer.com/settings/api).
 
 ## Reporting

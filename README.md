@@ -67,13 +67,15 @@ back:
 1. `bfr profiles add work`, if `work` is not there, and sign in again. For
    the profile that had adopted the sign-in from before profiles, run `bfr
    profiles adopt work` instead: that gives it its key and `history.json`
-   back, with no new sign-in, and it is done.
+   back, with no new sign-in, and it is done. If the key reaches more than
+   one organization, choose it again with `bfr --profile work config set
+   organization <ID>`.
 2. `bfr profiles leftovers` lists the earlier storage name, say
    `work.0123456789abcdef`.
 3. `bfr --profile work posts recover work.0123456789abcdef` adds the records
    of that history to the profile's own, those of the key's channels only:
-   `other_channels` in `--json` counts the rest, which are another account's.
-   What was posted since the loss stays in it. Running it twice changes
+   `other_channel_records` in `--json` counts the rest: records of channels
+   this key does not reach, such as another account's. What was posted since the loss stays in it. Running it twice changes
    nothing.
 4. `bfr profiles leftovers --remove work.0123456789abcdef` then removes the
    earlier history and key. Do this last: before step 3 it deletes the only

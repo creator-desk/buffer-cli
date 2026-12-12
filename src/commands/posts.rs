@@ -399,7 +399,7 @@ fn recover(ctx: &Ctx, from: &str) -> Result<(), CliError> {
             "profile": name.as_str(),
             "file": file,
             "added": added,
-            "other_channels": left,
+            "other_channel_records": left,
             "records": records,
         }),
         |_| {

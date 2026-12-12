@@ -967,7 +967,8 @@ fn a_lost_configs_history_refuses_a_repeat_and_is_recovered() {
     v[0]["channel_id"] = "000000000000000000000c99".into();
     std::fs::write(&file, v.to_string()).unwrap();
     let v = w.json(&["posts", "recover", "history-other.json"]);
-    assert_eq!((&v["added"], &v["other_channels"]), (&0.into(), &1.into()));
+    assert_eq!(v["added"], 0);
+    assert_eq!(v["other_channel_records"], 1);
     assert_eq!(v["records"], 2);
     std::fs::remove_file(&file).unwrap();
 

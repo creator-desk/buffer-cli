@@ -69,6 +69,8 @@ was sent.
   went to the same channel: one a lost config left, or `history.json` while no
   profile has adopted it. `--again` posts it. `posts get --video` finds such a
   post.
+- The refusal of a video already sent, by the profile's own history or by one
+  no profile has, carries the reason `already_posted`.
 - `posts recover <STORAGE_NAME|FILE>` (`post-history-recovered/v1`) adds the
   records of such a history to the profile's. `profiles add` names it on
   stderr. See "A lost config" in the README.

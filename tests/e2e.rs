@@ -920,7 +920,7 @@ fn a_lost_configs_history_refuses_a_repeat_and_is_recovered() {
         let error = &e["error"];
         let message = error["message"].as_str().unwrap();
         assert!(message.contains(POST) && message.contains(&earlier), "{e}");
-        assert!(error["reason"].is_null(), "{e}");
+        assert_eq!(error["reason"], "already_posted", "{e}");
         let remedy = error["remedy"].as_str().unwrap();
         assert!(
             remedy.contains(&format!("posts recover {earlier}"))
@@ -963,6 +963,7 @@ fn a_lost_configs_history_refuses_a_repeat_and_is_recovered() {
     assert_eq!(w.history_files(), [w.history_file("work")]);
     for video in [&video, &other] {
         let e = w.fails(&create_args(video, &caption), 2);
+        assert_eq!(e["error"]["reason"], "already_posted", "{e}");
         assert!(!e.to_string().contains(&earlier), "{e}");
     }
     assert_eq!(w.stub.ops("CreatePost").len(), posted);

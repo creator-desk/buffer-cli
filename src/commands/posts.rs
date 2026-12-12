@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::{one_line, Ctx};
 use crate::buffer::{self, NewPost};
 use crate::cli::{CreateArgs, GetArgs, ListArgs, PostsCmd};
-use crate::client::{Client, OUTCOME_UNKNOWN};
+use crate::client::{Client, ALREADY_POSTED, OUTCOME_UNKNOWN};
 use crate::config::Config;
 use crate::history::{self, History, Record};
 use crate::upload::{self, Uploader};
@@ -359,6 +359,7 @@ fn sent_before(r: &Record, video: &Path, lost: Option<&str>) -> CliError {
             video.display()
         )),
     }
+    .because(ALREADY_POSTED)
 }
 
 /// `bfr posts recover`: the records of a history no profile has, added to

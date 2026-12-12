@@ -67,11 +67,17 @@ was sent.
   removes the vault's key only when the vault holds no other key: none of
   another profile, and no key from before profiles still waiting for
   `profiles adopt`. Before, it cleared the whole vault and config.
-- A settings write (`auth login`, `config set|unset`, the organization a
-  command finds on its first run) reloads the config at the moment of
-  writing and changes only that profile's settings. A profile added,
-  renamed or adopted by another run meanwhile is no longer overwritten.
-- cli-common v0.49.0, up from v0.46.0.
+- Every config write is a locked read-modify-write, so two commands that
+  write at once both land. A run that finds the config locked for 10
+  seconds exits 5 and changes nothing. The lock is an empty file in
+  `~/.config/bfr/` (`config.json.lock`). It protects only between copies of
+  bfr on 0.2.0 or later.
+- `auth login`, `auth set-credential` and the organization lookup write
+  nothing, and exit 2, when the profile was removed, renamed or replaced
+  while they ran.
+- A `profiles rename` or `remove` that stops partway finishes when it is
+  run again.
+- cli-common v0.50.0, up from v0.46.0.
 
 ### Rolling back to 0.1.x
 

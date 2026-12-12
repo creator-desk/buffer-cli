@@ -26,7 +26,7 @@ pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
                 return Err(already_stored(name));
             }
             let key = clean(a.source.read(None)?)?;
-            store.set_key(&entry, &key)?;
+            ctx.store_key(&store, &entry, &key)?;
             stored_unchecked(ctx, name);
             Ok(())
         }
@@ -104,7 +104,7 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
     let key = clean(args.source.read(prompt)?)?;
 
     if args.no_verify {
-        store.set_key(&entry, &key)?;
+        ctx.store_key(&store, &entry, &key)?;
         stored_unchecked(ctx, name);
         return Ok(());
     }
@@ -115,25 +115,22 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
     let client = Client::new(&transport, ctx.api_root(), Secret::new(key.expose()))
         .verbose(ctx.common.verbose);
     let account = buffer::account(&client)?;
-    store.set_key(&entry, &key)?;
+    ctx.store_key(&store, &entry, &key)?;
 
     let orgs = buffer::organizations(&account);
-    // The config as it is now, after the request: another run may have
-    // changed the profiles meanwhile.
-    let mut settings = ctx.settings(&ctx.config()?)?;
-    let still_reached = settings
-        .organization
-        .as_deref()
-        .is_some_and(|id| orgs.iter().any(|o| o["id"] == id));
-    if !still_reached {
-        settings = ctx.update_settings(|s| {
+    let settings = ctx.update_settings(Some(&entry), |s| {
+        let still_reached = s
+            .organization
+            .as_deref()
+            .is_some_and(|id| orgs.iter().any(|o| o["id"] == id));
+        if !still_reached {
             s.organization = match orgs.as_slice() {
                 [one] => one["id"].as_str().map(str::to_string),
                 _ => None,
             };
-            Ok(())
-        })?;
-    }
+        }
+        Ok(())
+    })?;
     output::emit(
         ctx.json(),
         "auth-login",
@@ -236,17 +233,20 @@ fn logout(ctx: &Ctx, forget: bool) -> Result<(), CliError> {
     let mut cleared = 0;
     let mut vault_kept = false;
     if forget {
-        ctx.update_settings(|s| {
-            *s = Settings::default();
+        // Whether another key is kept and the clearing are one step under
+        // the config's lock, so a profile added or adopted meanwhile is
+        // seen. The check is by entry file, and clearing deletes the
+        // vault's keychain item without reading it: neither raises a
+        // dialog while the lock is held.
+        crate::config::update(&ctx.store_cfg, |cfg| {
+            ctx.still_here(cfg, None)?;
+            cfg.set_settings(name, &Settings::default())?;
+            vault_kept = store.other_keys_kept(&cfg.profiles, name)?;
+            if !vault_kept {
+                cleared = store.clear()?;
+            }
             Ok(())
         })?;
-        // Another profile's key, or the earlier key not adopted yet, keeps
-        // the vault: by entry file, no keychain read.
-        if store.other_keys_kept(&ctx.config()?.profiles, name)? {
-            vault_kept = true;
-        } else {
-            cleared = store.clear()?;
-        }
     }
     output::emit(
         ctx.json(),

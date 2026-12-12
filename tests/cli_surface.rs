@@ -32,6 +32,7 @@ fn bare_in(dir: &std::path::Path) -> Command {
     let mut cmd = support_bin::command();
     cmd.env("BFR_KEYCHAIN_SERVICE", "piekstra.bfr.hermetic-tests")
         .env("XDG_CONFIG_HOME", dir)
+        .env("HOME", dir)
         .env("BFR_TEST_ROOT", "http://127.0.0.1:9")
         .env_remove("BFR_API_KEY")
         .env_remove("BFR_ORG")

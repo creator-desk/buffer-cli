@@ -53,7 +53,7 @@ dev:
 # leak into the run. The smoke run's profile is `smoke`, in its own config.
 SMOKE_DIR := target/smoke-config
 HERMETIC := env -u BFR_API_KEY -u BFR_ORG -u BFR_CONFIG BFR_KEYCHAIN_SERVICE=piekstra.bfr.hermetic-tests \
-	XDG_CONFIG_HOME=$(CURDIR)/$(SMOKE_DIR) BFR_TEST_ROOT=http://127.0.0.1:9
+	HOME=$(CURDIR)/$(SMOKE_DIR) XDG_CONFIG_HOME=$(CURDIR)/$(SMOKE_DIR) BFR_TEST_ROOT=http://127.0.0.1:9
 smoke: build
 	@./target/debug/$(BIN) --version >/dev/null
 	@./target/debug/$(BIN) info >/dev/null

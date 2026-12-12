@@ -6,10 +6,11 @@
 //! entry `api-key`, the top-level organization and `history.json` where they
 //! are.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 
 use pk_cli_auth::vault::ProfileMove;
-use pk_cli_config::profile::command::{self, ProfileHost, ProfilesCommand};
+use pk_cli_config::profile::command::{self, update_in, Change, ProfileHost, ProfilesCommand};
 use pk_cli_config::profile::{ProfileName, Profiles};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::CliError;
@@ -21,22 +22,30 @@ use crate::store::{self, Store};
 use crate::BIN;
 
 pub fn run(ctx: &Ctx, cmd: &ProfilesCommand) -> Result<(), CliError> {
-    let host = Host {
-        config: &ctx.store_cfg,
-        store: ctx.store()?,
-        quiet: ctx.common.quiet,
-    };
+    let host = Host::new(&ctx.store_cfg, ctx.store()?, ctx.common.quiet);
     command::run(cmd, &host, &ctx.common)
 }
 
 /// The `profiles` command's view of bfr.
 pub struct Host<'a> {
-    pub config: &'a ConfigStore,
-    pub store: Store,
-    pub quiet: bool,
+    config: &'a ConfigStore,
+    store: Store,
+    quiet: bool,
+    /// The history file a rename moves, from and to: set by `rename_data`,
+    /// moved by `update` with the config change itself.
+    history_move: RefCell<Option<(PathBuf, PathBuf)>>,
 }
 
-impl Host<'_> {
+impl<'a> Host<'a> {
+    pub fn new(config: &'a ConfigStore, store: Store, quiet: bool) -> Self {
+        Host {
+            config,
+            store,
+            quiet,
+            history_move: RefCell::new(None),
+        }
+    }
+
     fn history_path(&self, name: &ProfileName, adopted: bool) -> Result<PathBuf, CliError> {
         let cfg = self.config.path()?;
         let dir = cfg.parent().map(PathBuf::from).unwrap_or_default();
@@ -61,6 +70,20 @@ fn io(path: &std::path::Path) -> impl Fn(std::io::Error) -> CliError + '_ {
     move |e| CliError::Other(format!("{}: {e}", path.display()))
 }
 
+/// A history already under the new name (a stale file, an interrupted
+/// remove) is another account's record, never one to inherit.
+fn refuse_existing(old: &std::path::Path, new: &std::path::Path) -> Result<(), CliError> {
+    if !new.exists() {
+        return Ok(());
+    }
+    Err(
+        CliError::Usage(format!("{} exists already", new.display())).with_remedy(format!(
+            "move it aside and rename again; if it is this profile's own history, move it to {}",
+            old.display()
+        )),
+    )
+}
+
 impl ProfileHost for Host<'_> {
     fn bin(&self) -> &str {
         BIN
@@ -71,9 +94,41 @@ impl ProfileHost for Host<'_> {
     }
 
     fn save(&self, profiles: &Profiles) -> Result<(), CliError> {
-        let mut cfg: Config = self.config.load()?;
-        cfg.profiles = profiles.clone();
-        crate::config::save(self.config, &cfg)
+        self.update(&mut |now| {
+            *now = profiles.clone();
+            Ok(())
+        })
+    }
+
+    /// The store's locked read-modify-write. A rename's history file moves
+    /// inside it, once the change is known to land: a refused or failed
+    /// rename leaves the history under the old name, and running it again
+    /// is not mistaken for a history that was there before.
+    fn update(&self, change: Change<'_>) -> Result<(), CliError> {
+        let pending = self.history_move.take();
+        let mut moved = None;
+        let result = update_in(
+            self.config,
+            |cfg: &mut Config| &mut cfg.profiles,
+            &mut |now| {
+                let before = now.clone();
+                change(now)?;
+                // Unchanged: another run renamed it, and its history.
+                if let Some((old, new)) = pending.as_ref().filter(|_| *now != before) {
+                    refuse_existing(old, new)?;
+                    if old.exists() {
+                        std::fs::rename(old, new).map_err(io(old))?;
+                        moved = Some((old.clone(), new.clone()));
+                    }
+                }
+                Ok(())
+            },
+        );
+        if let (Err(_), Some((old, new))) = (&result, &moved) {
+            // The config was not written: the history goes back with it.
+            std::fs::rename(new, old).map_err(io(new))?;
+        }
+        result
     }
 
     fn rename_data(&self, from: &ProfileName, to: &ProfileName) -> Result<(), CliError> {
@@ -87,25 +142,16 @@ impl ProfileHost for Host<'_> {
             self.history_path(from, false)?,
             self.history_path(to, false)?,
         );
-        // Refuse before anything moves: a history already under the new
-        // name (a stale file, an interrupted remove) is another account's
-        // record, never one to inherit.
-        if new.exists() {
-            return Err(CliError::Usage(format!(
-                "{} exists already; move it aside to rename `{from}` to `{to}`",
-                new.display()
-            )));
-        }
-        // The vault first: run again after a failure, it finds the key under
-        // the new name and only removes the old entry.
+        // Before anything moves.
+        refuse_existing(&old, &new)?;
+        // Run again after a failure, this finds the key under the new name
+        // and only removes the old entry.
         let moved = self
             .store
             .vault()
             .rename_profile(from.as_str(), to.as_str())?;
         self.report(&moved);
-        if old.exists() {
-            std::fs::rename(&old, &new).map_err(io(&old))?;
-        }
+        *self.history_move.borrow_mut() = Some((old, new));
         Ok(())
     }
 
@@ -116,10 +162,12 @@ impl ProfileHost for Host<'_> {
                 // The adopted profile: the earlier key and the earlier
                 // organization, both outside the profile's own namespace.
                 self.store.delete_key(entry)?;
-                let mut cfg: Config = self.config.load()?;
-                if cfg.organization.take().is_some() {
-                    crate::config::save(self.config, &cfg)?;
-                }
+                crate::config::update(self.config, |cfg| {
+                    if cfg.is_adopted(name) {
+                        cfg.organization = None;
+                    }
+                    Ok(())
+                })?;
             }
             None => {
                 let moved = self.store.vault().remove_profile(name.as_str())?;
@@ -159,16 +207,111 @@ mod tests {
         d
     }
 
+    fn rename(host: &Host, from: &str, to: &str) -> Result<(), CliError> {
+        let common = pk_cli_core::CommonArgs {
+            quiet: true,
+            ..Default::default()
+        };
+        let cmd = ProfilesCommand::Rename {
+            from: from.into(),
+            to: to.into(),
+        };
+        command::run(&cmd, host, &common)
+    }
+
+    /// A rename whose config change is refused, or cannot be written, after
+    /// the key moved: the history stays, and the same rename run again
+    /// finishes.
+    #[test]
+    fn a_rename_stopped_after_the_key_moved_finishes_when_run_again() {
+        let dir = tmp("again");
+        let cfg_store = ConfigStore::new(BIN)
+            .with_override(Some(dir.join("config.json")))
+            .with_lock_dir(&dir);
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
+        let host = Host::new(&cfg_store, store.clone(), true);
+        let mut p = Profiles::new();
+        p.add(name("home"));
+        host.save(&p).unwrap();
+        store
+            .set_key("home/api-key", &Secret::new("synthetic-key-0005"))
+            .unwrap();
+        let (old, new) = (
+            dir.join("history-home.json"),
+            dir.join("history-brand2.json"),
+        );
+        std::fs::write(&old, "[]").unwrap();
+
+        // Refused in the commit, as when the profile changed meanwhile.
+        host.rename_data(&name("home"), &name("brand2")).unwrap();
+        host.update(&mut |_| Err(CliError::Other("changed".into())))
+            .unwrap_err();
+        assert!(store.has_key("brand2/api-key").unwrap());
+        assert!(old.exists() && !new.exists());
+
+        // The config cannot be written: no lock can be made for it.
+        std::fs::write(dir.join("file"), "x").unwrap();
+        let locked_out = ConfigStore::new(BIN)
+            .with_override(Some(dir.join("config.json")))
+            .with_lock_dir(dir.join("file").join("none"));
+        let blocked = Host::new(&locked_out, store.clone(), true);
+        rename(&blocked, "home", "brand2").unwrap_err();
+        assert!(old.exists() && !new.exists());
+
+        rename(&host, "home", "brand2").unwrap();
+        assert!(!old.exists() && new.exists());
+        assert!(store.has_key("brand2/api-key").unwrap());
+        assert!(host.load().unwrap().contains(&name("brand2")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Profiles added at once with another command's settings write all
+    /// land.
+    #[test]
+    fn concurrent_profile_and_settings_writes_all_land() {
+        let dir = tmp("concurrent");
+        let open = || {
+            ConfigStore::new(BIN)
+                .with_override(Some(dir.join("config.json")))
+                .with_lock_dir(&dir)
+        };
+        std::thread::scope(|scope| {
+            for i in 0..6 {
+                let open = &open;
+                let dir = &dir;
+                scope.spawn(move || {
+                    let cfg = open();
+                    let vault = Vault::new(MemoryKeys::new(), dir.join("vault"));
+                    let host = Host::new(&cfg, Store::with_vault(vault), true);
+                    host.update(&mut |p| {
+                        p.add(name(&format!("p{i}")));
+                        Ok(())
+                    })
+                    .unwrap();
+                });
+            }
+            scope.spawn(|| {
+                crate::config::update(&open(), |cfg| {
+                    cfg.organization = Some("000000000000000000000b01".into());
+                    Ok(())
+                })
+                .unwrap();
+            });
+        });
+        let cfg: Config = open().load().unwrap();
+        assert_eq!(cfg.profiles.names().count(), 6);
+        assert!(cfg.organization.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn adopt_names_the_earlier_key_and_rename_and_remove_move_only_a_new_profiles_data() {
         let dir = tmp("host");
-        let cfg_store = ConfigStore::new(BIN).with_override(Some(dir.join("config.json")));
+        let cfg_store = ConfigStore::new(BIN)
+            .with_override(Some(dir.join("config.json")))
+            .with_lock_dir(&dir);
         let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
-        let host = Host {
-            config: &cfg_store,
-            store: store.clone(),
-            quiet: true,
-        };
+        let host = Host::new(&cfg_store, store.clone(), true);
 
         // Nothing from before profiles: nothing to adopt.
         assert_eq!(host.legacy_credential().unwrap(), None);
@@ -199,7 +342,7 @@ mod tests {
         std::fs::write(dir.join("history-home.json"), "[]").unwrap();
 
         // A new profile's key and history move with it.
-        host.rename_data(&name("home"), &name("brand2")).unwrap();
+        rename(&host, "home", "brand2").unwrap();
         assert!(!store.has_key("home/api-key").unwrap());
         assert_eq!(
             store.key("brand2/api-key").unwrap().unwrap().expose(),
@@ -209,7 +352,7 @@ mod tests {
         assert!(!dir.join("history-home.json").exists());
 
         // The adopted profile's key and history stay put on a rename.
-        host.rename_data(&name("work"), &name("brand1")).unwrap();
+        rename(&host, "work", "brand1").unwrap();
         assert!(store.has_key("api-key").unwrap());
         assert!(dir.join("history.json").exists());
 
@@ -221,7 +364,9 @@ mod tests {
 
         // Removing the adopted one removes the earlier key, organization and
         // history.
-        host.remove_data(&name("work"), Some("api-key")).unwrap();
+        host.remove_data(&name("brand1"), Some("api-key")).unwrap();
+        // Run again after a failure, it finds nothing left and succeeds.
+        host.remove_data(&name("brand1"), Some("api-key")).unwrap();
         assert!(!store.has_key("api-key").unwrap());
         assert!(!dir.join("history.json").exists());
         assert!(cfg_store.load::<Config>().unwrap().organization.is_none());
@@ -231,13 +376,11 @@ mod tests {
     #[test]
     fn a_rename_onto_a_stale_history_is_refused_even_without_one_of_its_own() {
         let dir = tmp("stale");
-        let cfg_store = ConfigStore::new(BIN).with_override(Some(dir.join("config.json")));
+        let cfg_store = ConfigStore::new(BIN)
+            .with_override(Some(dir.join("config.json")))
+            .with_lock_dir(&dir);
         let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
-        let host = Host {
-            config: &cfg_store,
-            store: store.clone(),
-            quiet: true,
-        };
+        let host = Host::new(&cfg_store, store.clone(), true);
         let mut p = Profiles::new();
         p.add(name("home"));
         host.save(&p).unwrap();
@@ -255,13 +398,11 @@ mod tests {
     #[test]
     fn a_rename_onto_an_existing_history_moves_nothing() {
         let dir = tmp("clash");
-        let cfg_store = ConfigStore::new(BIN).with_override(Some(dir.join("config.json")));
+        let cfg_store = ConfigStore::new(BIN)
+            .with_override(Some(dir.join("config.json")))
+            .with_lock_dir(&dir);
         let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
-        let host = Host {
-            config: &cfg_store,
-            store: store.clone(),
-            quiet: true,
-        };
+        let host = Host::new(&cfg_store, store.clone(), true);
         let mut p = Profiles::new();
         p.add(name("home"));
         host.save(&p).unwrap();

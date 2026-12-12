@@ -98,8 +98,9 @@ jobs:
           # A scratch config and keychain service, as `make smoke`: a release
           # check never reads a real sign-in.
           XDG_CONFIG_HOME="$(mktemp -d)"
-          export XDG_CONFIG_HOME BFR_KEYCHAIN_SERVICE=piekstra.bfr.release-check
-          "$b" auth status --json > /dev/null
+          export XDG_CONFIG_HOME HOME="$XDG_CONFIG_HOME" BFR_KEYCHAIN_SERVICE=piekstra.bfr.release-check
+          "$b" profiles add check
+          "$b" --profile check auth status --json > /dev/null
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-${{ runner.os }}

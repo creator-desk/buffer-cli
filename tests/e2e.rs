@@ -69,6 +69,7 @@ impl World {
         let mut cmd = support_bin::command();
         cmd.env("BFR_KEYCHAIN_SERVICE", "piekstra.bfr.hermetic-tests")
             .env("XDG_CONFIG_HOME", &self.dir)
+            .env("HOME", &self.dir)
             .env("BFR_TEST_ROOT", &self.stub.root)
             .env_remove("BFR_API_KEY")
             .env_remove("BFR_ORG")

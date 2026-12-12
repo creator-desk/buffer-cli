@@ -6,6 +6,7 @@
 |---|---|
 | The profiles, and each one's organization | `~/.config/bfr/config.json` (owner-only) |
 | What this machine posted per profile: file name, SHA-256, channel, asset and post ids | `~/.config/bfr/history-<profile>.json`; `history.json` for the adopted profile (owner-only) |
+| The config's lock, an empty file | `~/.config/bfr/config.json.lock` (owner-only) |
 | Each profile's Buffer API key | the vault entry `<profile>/api-key`; the entry `api-key` for the profile that adopted the key stored before profiles |
 | The vault's key | the keychain, service `piekstra.bfr`, account `vault-key` |
 

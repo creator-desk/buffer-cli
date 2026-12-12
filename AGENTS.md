@@ -65,7 +65,10 @@ earlier key (`bfr profiles adopt <NAME>`) keeps the vault entry `api-key`,
 the top-level `organization` (moved under the profile on its first
 settings write) and `history.json`. No variable supplies a key:
 `BFR_API_KEY` is refused by name. `--org`/`BFR_ORG` pick an organization
-within the profile's account only. Messages name commands with
+within the profile's account only. Every config write goes through
+`config::update` (cli-common's locked `ConfigStore::update`): do network
+and keychain work first, then re-check inside the closure what it relied
+on (`Ctx::still_here`). Never `load` then `save`. Messages name commands with
 `crate::bfr()`, which carries the run's profile.
 
 ## Tests are offline, always
@@ -79,7 +82,9 @@ within the profile's account only. Messages name commands with
 `tests/e2e.rs` drives the binary against it; `tests/cli_surface.rs` covers
 help, exit codes and refusals before any read; `tests/no_personal_data.rs`
 scans tracked files and holds the fixtures to invented values. Each test
-gets its own config directory, named with an atomic counter.
+gets its own config directory, named with an atomic counter, as both
+`HOME` and `XDG_CONFIG_HOME`: the config's lock file is under `HOME`. A
+unit test's `ConfigStore` takes `with_lock_dir`.
 
 ## Buffer
 

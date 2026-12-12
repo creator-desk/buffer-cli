@@ -48,14 +48,14 @@ pub fn run(ctx: &Ctx, cmd: &ConfigCmd) -> Result<(), CliError> {
             }
         }
         ConfigCmd::Set { key, value } => {
-            let settings = ctx.update_settings(|s| s.set(key, value))?;
+            let settings = ctx.update_settings(None, |s| s.set(key, value))?;
             let v = settings_json(ctx.profile()?.as_str(), &settings)?;
             output::emit(ctx.json(), SETTINGS_SCHEMA, v, |_| {
                 ctx.note(format!("{key} set"))
             });
         }
         ConfigCmd::Unset { key } => {
-            let settings = ctx.update_settings(|s| s.unset(key))?;
+            let settings = ctx.update_settings(None, |s| s.unset(key))?;
             let v = settings_json(ctx.profile()?.as_str(), &settings)?;
             output::emit(ctx.json(), SETTINGS_SCHEMA, v, |_| {
                 ctx.note(format!("{key} removed"))

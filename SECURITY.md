@@ -5,10 +5,11 @@
 | What | Where |
 |---|---|
 | The profiles, and each one's organization | `~/.config/bfr/config.json` (owner-only) |
-| What this machine posted per profile: file name, SHA-256, channel, asset and post ids | `~/.config/bfr/history-<profile>.json`; `history.json` for the adopted profile (owner-only) |
+| What this machine posted per profile: file name, SHA-256, channel, asset and post ids | `~/.config/bfr/history-<storage name>.json`; `history.json` for the adopted profile (owner-only) |
 | A copy of the config from before profiles, which names that account's organization. The newest one 0.1 left, for going back to it; removed by `auth logout --forget` or `profiles remove` of the adopted profile | `~/.config/bfr/config.json.pre-profiles` (owner-only) |
 | The config's lock, an empty file | `~/.config/bfr/config.json.lock` (owner-only) |
-| Each profile's Buffer API key | the vault entry `<profile>/api-key`; the entry `api-key` for the profile that adopted the key stored before profiles |
+| Each profile's Buffer API key | the vault entry `<storage name>/api-key`; the entry `api-key` for the profile that adopted the key stored before profiles |
+| The lock taken to store or remove a key, an empty file | `~/.config/bfr/token-refresh.lock` (owner-only) |
 | The vault's key | the keychain, service `piekstra.bfr`, account `vault-key` |
 
 The vault is encrypted owner-only files under `~/.config/bfr/vault/`

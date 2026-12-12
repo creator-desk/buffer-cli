@@ -13,7 +13,8 @@ pub mod setup;
 use std::path::PathBuf;
 
 use clap::CommandFactory;
-use pk_cli_config::profile::ProfileName;
+use pk_cli_auth::profile::store_signin;
+use pk_cli_config::profile::{ProfileName, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, CommonArgs, Reason};
 use pk_cli_http::BlockingTransport;
@@ -57,9 +58,11 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
     let mut ctx = Ctx::new(cli.common.clone(), cli.config.clone(), cli.org.clone());
     if needs_profile(cli) {
         // First, before any keychain read or request: no default profile.
-        let name = cli.profile.require(&ctx.config()?.profiles, BIN)?;
-        crate::set_profile(name.as_str());
-        ctx.profile = Some(name);
+        let profiles = ctx.config()?.profiles;
+        let name = cli.profile.require(&profiles, BIN)?;
+        let profile = profiles.stored(&name)?;
+        crate::set_profile(ctx.store_cfg.path()?, &profile);
+        ctx.profile = Some(profile);
     }
     match &cli.command {
         Command::Profiles(cmd) => profiles::run(&ctx, cmd),
@@ -92,9 +95,9 @@ pub struct Ctx {
     /// `--org` / `BFR_ORG`: the organization for this run, within the
     /// profile's account.
     pub org: Option<String>,
-    /// The profile `--profile` named, checked; set for every command that
-    /// touches an account.
-    pub profile: Option<ProfileName>,
+    /// The profile `--profile` named, as the config had it when the command
+    /// started; set for every command that touches an account.
+    pub profile: Option<StoredProfile>,
 }
 
 impl Ctx {
@@ -119,7 +122,7 @@ impl Ctx {
     }
 
     /// The profile this run acts on.
-    pub fn profile(&self) -> Result<&ProfileName, CliError> {
+    pub fn profile(&self) -> Result<&StoredProfile, CliError> {
         self.profile
             .as_ref()
             .ok_or_else(|| CliError::Other("this command ran without its profile".into()))
@@ -127,12 +130,12 @@ impl Ctx {
 
     /// The profile's settings.
     pub fn settings(&self, cfg: &Config) -> Result<Settings, CliError> {
-        cfg.settings(self.profile()?)
+        cfg.settings(&self.still_here(cfg)?)
     }
 
     /// The vault entry holding the profile's key.
-    pub fn key_entry(&self, cfg: &Config) -> Result<String, CliError> {
-        Ok(store::entry(&cfg.profiles, self.profile()?))
+    pub fn key_entry(&self) -> Result<String, CliError> {
+        store::entry(self.profile()?)
     }
 
     pub fn config(&self) -> Result<Config, CliError> {
@@ -141,49 +144,60 @@ impl Ctx {
 
     /// Change this profile's settings under the config's lock, on the
     /// config as it is then, so a change another run made meanwhile (say,
-    /// while this one waited on Buffer) is kept. `relied_on` is the vault
-    /// entry whose key this run worked with: when the profile is gone or
-    /// its key lives elsewhere by now, the name is not the account this run
-    /// acted on, and nothing is written. Returns the settings as they are
-    /// after it.
+    /// while this one waited on Buffer) is kept. With the profile gone by
+    /// now ([`Ctx::still_here`]) nothing is written. Returns the profile's
+    /// name and settings as they are after it.
     pub fn update_settings(
         &self,
-        relied_on: Option<&str>,
         change: impl FnOnce(&mut Settings) -> Result<(), CliError>,
-    ) -> Result<Settings, CliError> {
-        let name = self.profile()?;
+    ) -> Result<(ProfileName, Settings), CliError> {
         crate::config::update(&self.store_cfg, |cfg| {
-            self.still_here(cfg, relied_on)?;
-            let before = cfg.settings(name)?;
+            let name = self.still_here(cfg)?;
+            let before = cfg.settings(&name)?;
             let mut settings = before.clone();
             change(&mut settings)?;
             if settings != before {
-                cfg.set_settings(name, &settings)?;
+                cfg.set_settings(&name, &settings)?;
             }
-            Ok(settings)
+            Ok((name, settings))
         })
     }
 
-    /// Store `key` in `entry`, after checking the profile is still the one
-    /// this run started with: reading the key, or asking Buffer about it,
-    /// can take as long as a person does.
-    pub fn store_key(&self, store: &Store, entry: &str, key: &Secret) -> Result<(), CliError> {
-        self.still_here(&self.config()?, Some(entry))?;
-        store.set_key(entry, key)
+    /// Store `key` as the profile's, under the lock `profiles remove` deletes
+    /// under, only while the profile is still there: reading the key, or
+    /// asking Buffer about it, can take as long as a person does. Returns the
+    /// name the profile has now.
+    pub fn store_key(&self, store: &Store, key: &Secret) -> Result<ProfileName, CliError> {
+        let entry = self.key_entry()?;
+        let load = || {
+            let cfg = self.config()?;
+            self.still_here(&cfg)?;
+            Ok(cfg.profiles)
+        };
+        store_signin(store.lock(), load, self.profile()?, |name| {
+            store.set_key(&entry, key)?;
+            Ok(name.clone())
+        })
     }
 
-    /// An error when `cfg` no longer has this run's profile, or keeps its
-    /// key somewhere other than `entry`.
-    pub fn still_here(&self, cfg: &Config, entry: Option<&str>) -> Result<(), CliError> {
-        let name = self.profile()?;
-        if cfg.profiles.contains(name)
-            && entry.is_none_or(|e| store::entry(&cfg.profiles, name) == e)
-        {
-            return Ok(());
-        }
-        Err(CliError::Usage(format!(
-            "profile `{name}` was removed, renamed or replaced while this command ran"
-        )))
+    /// The name this run's profile has in `cfg`: a rename meanwhile keeps
+    /// its key, settings and history. An error when it was removed, also when
+    /// another profile has its name now.
+    pub fn still_here(&self, cfg: &Config) -> Result<ProfileName, CliError> {
+        let profile = self.profile()?;
+        cfg.profiles.holder(profile).map_err(|_| {
+            CliError::Usage(format!(
+                "profile `{}` was removed or replaced while this command ran",
+                profile.name()
+            ))
+        })
+    }
+
+    /// What to call this run's profile in its output: the name it has now,
+    /// or with it removed meanwhile the one it had.
+    pub fn name_now(&self) -> Result<ProfileName, CliError> {
+        let name = self.config().and_then(|cfg| self.still_here(&cfg));
+        Ok(name.unwrap_or(self.profile()?.name().clone()))
     }
 
     /// The vault. Opening it reads no keychain item.
@@ -231,13 +245,12 @@ impl Ctx {
         if let Some(o) = self.chosen_org(&cfg)? {
             return Ok(o);
         }
-        let entry = self.key_entry(&cfg)?;
         let account = buffer::account(client)?;
         let orgs = buffer::organizations(&account);
         match orgs.as_slice() {
             [one] => {
                 let id = one["id"].as_str().unwrap_or_default().to_string();
-                self.update_settings(Some(&entry), |s| {
+                self.update_settings(|s| {
                     // One chosen meanwhile (`config set`) stands.
                     s.organization.get_or_insert_with(|| id.clone());
                     Ok(())
@@ -253,11 +266,11 @@ impl Ctx {
     /// dialog.
     pub fn key(&self) -> Result<Secret, CliError> {
         store::refuse_env_key()?;
-        let entry = self.key_entry(&self.config()?)?;
+        let entry = self.key_entry()?;
         let not_logged_in = || {
             CliError::Auth(format!(
                 "no Buffer API key is stored for profile `{}`",
-                self.profile.as_ref().map_or("", |p| p.as_str())
+                self.profile.as_ref().map_or("", |p| p.name().as_str())
             ))
             .because(Reason::NoCredential)
             .with_remedy(client::login_remedy())
@@ -317,12 +330,11 @@ impl Ctx {
             .with_override(Some(dir.join("config.json")))
             .with_lock_dir(&dir);
         let work = ProfileName::parse("work").unwrap();
-        crate::config::update(&ctx.store_cfg, |cfg| {
+        let stored = crate::config::update(&ctx.store_cfg, |cfg| {
             cfg.profiles.add(work.clone());
-            Ok(())
-        })
-        .unwrap();
-        ctx.profile = Some(work);
+            cfg.profiles.stored(&work)
+        });
+        ctx.profile = Some(stored.unwrap());
         (dir, ctx)
     }
 }
@@ -330,6 +342,7 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pk_cli_auth::vault::{MemoryKeys, Vault};
 
     fn name(s: &str) -> ProfileName {
         ProfileName::parse(s).unwrap()
@@ -354,9 +367,8 @@ mod tests {
     fn a_settings_write_keeps_what_other_runs_changed() {
         let (dir, ctx) = Ctx::for_test("kept");
         // This run read its config; another adds a profile meanwhile.
-        let entry = ctx.key_entry(&ctx.config().unwrap()).unwrap();
         add(&ctx, "home");
-        ctx.update_settings(Some(&entry), set_org).unwrap();
+        ctx.update_settings(set_org).unwrap();
         let now = ctx.config().unwrap();
         assert!(now.profiles.contains(&name("home")));
         assert_eq!(
@@ -366,34 +378,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The profile removed meanwhile, or its name given to another key, is
-    /// not the one this run worked with: no setting and no key is written.
+    /// A rename meanwhile: what the run writes is the profile's, under its
+    /// name now.
     #[test]
-    fn a_profile_replaced_meanwhile_is_refused() {
-        let (dir, ctx) = Ctx::for_test("replaced");
-        let entry = ctx.key_entry(&ctx.config().unwrap()).unwrap();
-        let vault = pk_cli_auth::vault::Vault::new(
-            pk_cli_auth::vault::MemoryKeys::new(),
-            dir.join("vault"),
-        );
+    fn a_profile_renamed_meanwhile_is_followed() {
+        let (dir, ctx) = Ctx::for_test("renamed");
+        let vault = Vault::new(MemoryKeys::new(), dir.join("vault"));
         let store = Store::with_vault(vault);
         crate::config::update(&ctx.store_cfg, |cfg| {
-            cfg.profiles.remove(&name("work"));
+            cfg.profiles.rename(&name("work"), &name("brand2"))?;
+            // Another account under the earlier name.
+            cfg.profiles.add(name("work"));
             Ok(())
         })
         .unwrap();
-        assert!(ctx.update_settings(None, set_org).is_err());
-        crate::config::update(&ctx.store_cfg, |cfg| {
-            cfg.profiles.adopt_legacy(name("work"), store::LEGACY_KEY)
-        })
-        .unwrap();
-        assert!(ctx.update_settings(Some(&entry), set_org).is_err());
-        assert!(ctx
-            .store_key(&store, &entry, &Secret::new("synthetic-key-0001"))
-            .is_err());
-        assert!(!store.has_key(&entry).unwrap());
+        let key = Secret::new("synthetic-key-0001");
+        assert_eq!(ctx.store_key(&store, &key).unwrap(), name("brand2"));
+        ctx.update_settings(set_org).unwrap();
+
         let cfg = ctx.config().unwrap();
-        assert!(cfg.settings(&name("work")).unwrap().organization.is_none());
+        let of = |n: &str| cfg.profiles.stored(&name(n)).unwrap();
+        assert!(store
+            .has_key(&store::entry(&of("brand2")).unwrap())
+            .unwrap());
+        assert!(!store.has_key(&store::entry(&of("work")).unwrap()).unwrap());
+        let org = |n: &str| cfg.settings(&name(n)).unwrap().organization;
+        assert_eq!(org("brand2").as_deref(), Some(ORG));
+        assert_eq!(org("work"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The profile removed meanwhile, or its name given to another account,
+    /// is not the one this run worked with: no setting and no key is written.
+    #[test]
+    fn a_profile_replaced_meanwhile_is_refused() {
+        type Change = fn(&mut Config) -> Result<(), CliError>;
+        let replacements: [Change; 3] = [
+            |_| Ok(()),
+            |cfg| {
+                cfg.profiles.add(name("work"));
+                Ok(())
+            },
+            |cfg| {
+                cfg.profiles
+                    .adopt_legacy(name("work"), store::LEGACY_KEY)
+                    .map(|_| ())
+            },
+        ];
+        for (i, replace) in replacements.into_iter().enumerate() {
+            let (dir, ctx) = Ctx::for_test(&format!("replaced-{i}"));
+            let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
+            crate::config::update(&ctx.store_cfg, |cfg| {
+                cfg.profiles.remove(&name("work"));
+                replace(cfg)
+            })
+            .unwrap();
+            let refused = ctx.update_settings(set_org).unwrap_err();
+            assert_eq!(refused.exit_code(), 2);
+            let key = Secret::new("synthetic-key-0001");
+            assert_eq!(ctx.store_key(&store, &key).unwrap_err().exit_code(), 2);
+            assert_eq!(store.vault().list().unwrap().names.len(), 0);
+            let cfg = ctx.config().unwrap();
+            if cfg.profiles.contains(&name("work")) {
+                assert!(cfg.settings(&name("work")).unwrap().organization.is_none());
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A removal holds the lock while a login is about to store its key: the
+    /// key is stored only after the wait, so not at all.
+    #[test]
+    fn a_key_waits_for_the_lock_and_finds_the_profile_gone() {
+        let (dir, ctx) = Ctx::for_test("store-key-contended");
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
+        let entry = ctx.key_entry().unwrap();
+        let key = Secret::new("synthetic-key-0001");
+        std::thread::scope(|scope| {
+            let stored = store
+                .lock()
+                .hold(|| {
+                    let stored = scope.spawn(|| ctx.store_key(&store, &key));
+                    // Long enough for a write that takes no lock to land.
+                    for _ in 0..50 {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        assert!(!store.has_key(&entry)?, "stored without the lock");
+                    }
+                    crate::config::update(&ctx.store_cfg, |cfg| {
+                        cfg.profiles.remove(&name("work"));
+                        Ok(())
+                    })?;
+                    Ok(stored)
+                })
+                .unwrap();
+            assert_eq!(stored.join().unwrap().unwrap_err().exit_code(), 2);
+        });
+        assert!(store.vault().list().unwrap().names.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -10,7 +10,7 @@ use crate::buffer;
 use crate::cli::{AuthCmd, LoginCmd, StatusArgs};
 use crate::client::Client;
 use crate::config::Settings;
-use crate::store;
+use crate::store::{self, Store};
 use pk_cli_config::profile::ProfileName;
 
 pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
@@ -19,15 +19,10 @@ pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
         AuthCmd::Status(a) => status(ctx, a),
         AuthCmd::Logout(a) => logout(ctx, a.forget),
         AuthCmd::SetCredential(a) => {
-            let name = ctx.profile()?;
-            let entry = ctx.key_entry(&ctx.config()?)?;
             let store = ctx.store()?;
-            if store.has_key(&entry)? && !a.overwrite {
-                return Err(already_stored(name));
-            }
+            before_reading(ctx, &store, a.overwrite)?;
             let key = clean(a.source.read(None)?)?;
-            ctx.store_key(&store, &entry, &key)?;
-            stored_unchecked(ctx, name);
+            stored_unchecked(ctx, &ctx.store_key(&store, &key)?);
             Ok(())
         }
         AuthCmd::Key(a) => {
@@ -42,9 +37,17 @@ pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
     }
 }
 
-fn already_stored(name: &ProfileName) -> CliError {
-    CliError::Usage(format!("an API key is already stored for profile `{name}`"))
-        .with_remedy("pass --overwrite to replace it")
+/// What can refuse a new key, checked before anyone gives it: one already
+/// stored, and a lock that cannot be taken.
+fn before_reading(ctx: &Ctx, store: &Store, overwrite: bool) -> Result<(), CliError> {
+    if store.has_key(&ctx.key_entry()?)? && !overwrite {
+        return Err(CliError::Usage(format!(
+            "an API key is already stored for profile `{}`",
+            ctx.profile()?.name()
+        ))
+        .with_remedy("pass --overwrite to replace it"));
+    }
+    store.lock().before_signin()
 }
 
 /// The `auth-login` document of a key stored without asking Buffer.
@@ -90,12 +93,9 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
             crate::bfr()
         )));
     }
-    let name = ctx.profile()?;
-    let entry = ctx.key_entry(&ctx.config()?)?;
+    let entry = ctx.key_entry()?;
     let store = ctx.store()?;
-    if store.has_key(&entry)? && !args.overwrite {
-        return Err(already_stored(name));
-    }
+    before_reading(ctx, &store, args.overwrite)?;
     let prompt = if explicit {
         None
     } else {
@@ -104,8 +104,7 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
     let key = clean(args.source.read(prompt)?)?;
 
     if args.no_verify {
-        ctx.store_key(&store, &entry, &key)?;
-        stored_unchecked(ctx, name);
+        stored_unchecked(ctx, &ctx.store_key(&store, &key)?);
         return Ok(());
     }
 
@@ -122,10 +121,10 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
     } else {
         None
     };
-    ctx.store_key(&store, &entry, &key)?;
+    ctx.store_key(&store, &key)?;
 
     let orgs = buffer::organizations(&account);
-    let recorded = ctx.update_settings(Some(&entry), |s| {
+    let recorded = ctx.update_settings(|s| {
         let still_reached = s
             .organization
             .as_deref()
@@ -138,12 +137,15 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
         }
         Ok(())
     });
-    let settings = match recorded {
+    let (name, settings) = match recorded {
         Ok(s) => s,
         Err(e) => {
             // The new key must not stay beside the earlier account's
             // organization.
-            if let Err(undo) = store.put_back(&entry, &key, previous.as_ref()) {
+            let undone = store
+                .lock()
+                .store_signin(|| store.put_back(&entry, &key, previous.as_ref()));
+            if let Err(undo) = undone {
                 ctx.note(format!("the key from before could not be put back: {undo}"));
             }
             return Err(e);
@@ -179,12 +181,12 @@ fn login(ctx: &Ctx, a: &LoginCmd) -> Result<(), CliError> {
 fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
     store::refuse_env_key()?;
     let cfg = ctx.config()?;
-    let stored = ctx.store()?.has_key(&ctx.key_entry(&cfg)?)?;
+    let stored = ctx.store()?.has_key(&ctx.key_entry()?)?;
     let mut st = AuthStatus::new(true, stored, AuthMethod::Password);
     st.credential_in_keychain = Some(stored);
     st.account = ctx.chosen_org(&cfg)?;
     let mut v = st.to_json();
-    v["profile"] = ctx.profile()?.as_str().into();
+    v["profile"] = Value::Null;
     if v["account"].is_string() {
         let source = ctx.org.as_ref().map_or("profile", |_| "override");
         v["organization_source"] = source.into();
@@ -216,6 +218,7 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
             Err(e) => return Err(e),
         }
     }
+    v["profile"] = ctx.name_now()?.as_str().into();
     output::emit(ctx.json(), "auth-status", v, |v| {
         let yes = |b: bool| if b { "yes" } else { "no" };
         println!("Profile:       {}", v["profile"].as_str().unwrap_or(""));
@@ -266,56 +269,60 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
 /// What [`sign_out`] removed.
 #[derive(Debug, PartialEq)]
 struct SignedOut {
+    /// What the profile is called now.
+    profile: ProfileName,
     removed: bool,
     /// The vault's key was left in place: always, without `--forget`.
     vault_kept: bool,
 }
 
-/// Remove the key in `entry`, the profile's when the command started; with
-/// `forget` its settings too, and the vault's keychain key once no entry is
-/// left ([`store::Store::clear_if_empty`]). One step under the config's
-/// lock, so a profile replaced meanwhile is refused with nothing removed. It
-/// looks at entry files and deletes the keychain item without reading it:
-/// nothing raises a dialog while the lock is held.
-fn sign_out(
-    ctx: &Ctx,
-    store: &store::Store,
-    entry: &str,
-    forget: bool,
-) -> Result<SignedOut, CliError> {
-    let name = ctx.profile()?;
+/// Remove the profile's key; with `forget` its settings too, and the vault's
+/// keychain key once no entry is left ([`Store::clear_if_empty`]). One step
+/// under the config's lock, so a profile replaced meanwhile is refused with
+/// nothing removed. It looks at entry files and deletes the keychain item
+/// without reading it: nothing raises a dialog while the lock is held.
+/// Tolerates running twice, as [`logout`] may.
+fn sign_out(ctx: &Ctx, store: &Store, forget: bool) -> Result<SignedOut, CliError> {
+    let entry = ctx.key_entry()?;
     if !forget {
         return crate::config::update(&ctx.store_cfg, |cfg| {
-            ctx.still_here(cfg, Some(entry))?;
             Ok(SignedOut {
-                removed: store.delete_key(entry)?,
+                profile: ctx.still_here(cfg)?,
+                removed: store.delete_key(&entry)?,
                 vault_kept: true,
             })
         });
     }
-    crate::config::forget_account(&ctx.store_cfg, name, |cfg| {
-        ctx.still_here(cfg, Some(entry))?;
-        let removed = store.delete_key(entry)?;
-        cfg.set_settings(name, &Settings::default())?;
+    crate::config::forget_account(&ctx.store_cfg, ctx.profile()?, |cfg| {
+        let profile = ctx.still_here(cfg)?;
+        let removed = store.delete_key(&entry)?;
+        cfg.set_settings(&profile, &Settings::default())?;
         Ok(SignedOut {
+            profile,
             removed,
             vault_kept: !store.clear_if_empty()?,
         })
     })
 }
 
+/// [`sign_out`] under the lock keys are stored under. While another process
+/// holds it the key goes at once, and again after, with what that one stored.
+fn sign_out_locked(ctx: &Ctx, store: &Store, forget: bool) -> Result<SignedOut, CliError> {
+    store.lock().forget(|| sign_out(ctx, store, forget))
+}
+
 fn logout(ctx: &Ctx, forget: bool) -> Result<(), CliError> {
-    let name = ctx.profile()?;
-    let entry = ctx.key_entry(&ctx.config()?)?;
+    let store = ctx.store()?;
     let SignedOut {
+        profile,
         removed,
         vault_kept,
-    } = sign_out(ctx, &ctx.store()?, &entry, forget)?;
+    } = sign_out_locked(ctx, &store, forget)?;
     output::emit(
         ctx.json(),
         "auth-logout",
         json!({
-            "profile": name.as_str(),
+            "profile": profile.as_str(),
             "removed": removed,
             "forgot": forget,
             // Always 0, as only an empty vault is cleared. 0.1 had the field.
@@ -337,7 +344,7 @@ fn logout(ctx: &Ctx, forget: bool) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{Store, LEGACY_KEY};
+    use crate::store::LEGACY_KEY;
     use pk_cli_auth::vault::{MemoryKeys, Vault};
 
     /// The profile was removed, and its name given to the earlier key,
@@ -348,11 +355,11 @@ mod tests {
         for forget in [false, true] {
             let (dir, ctx) = Ctx::for_test(&format!("logout-{forget}"));
             let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
-            let entry = ctx.key_entry(&ctx.config().unwrap()).unwrap();
+            let entry = ctx.key_entry().unwrap();
             let key = Secret::new("synthetic-key-0001");
             store.set_key(&entry, &key).unwrap();
             store.set_key(LEGACY_KEY, &key).unwrap();
-            let work = ctx.profile().unwrap().clone();
+            let work = ctx.profile().unwrap().name().clone();
             crate::config::update(&ctx.store_cfg, |cfg| {
                 cfg.profiles.remove(&work);
                 cfg.profiles.adopt_legacy(work.clone(), LEGACY_KEY)?;
@@ -364,10 +371,67 @@ mod tests {
                 )
             })
             .unwrap();
-            assert!(sign_out(&ctx, &store, &entry, forget).is_err());
+            assert!(sign_out(&ctx, &store, forget).is_err());
             assert!(store.has_key(&entry).unwrap() && store.has_key(LEGACY_KEY).unwrap());
             let cfg = ctx.config().unwrap();
             assert!(cfg.settings(&work).unwrap().organization.is_some());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A login that holds the lock stores a key after the logout deleted the
+    /// first: the logout waits for it and deletes that one too.
+    #[test]
+    fn a_logout_takes_the_key_a_login_in_flight_stores() {
+        let (dir, ctx) = Ctx::for_test("logout-contended");
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
+        let entry = ctx.key_entry().unwrap();
+        let key = Secret::new("synthetic-key-0001");
+        store.set_key(&entry, &key).unwrap();
+        std::thread::scope(|scope| {
+            let out = store
+                .lock()
+                .hold(|| {
+                    let out = scope.spawn(|| sign_out_locked(&ctx, &store, false));
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while store.has_key(&entry)? {
+                        assert!(std::time::Instant::now() < until, "nothing was deleted");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    store.set_key(&entry, &key)?;
+                    Ok(out)
+                })
+                .unwrap();
+            assert!(out.join().unwrap().unwrap().removed);
+        });
+        assert!(!store.has_key(&entry).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A rename while a logout waits: the profile's own key goes, and the
+    /// document names it as it is called now, not the account that has its
+    /// earlier name.
+    #[test]
+    fn a_logout_of_a_profile_renamed_meanwhile_names_it_as_it_is_now() {
+        for forget in [false, true] {
+            let (dir, ctx) = Ctx::for_test(&format!("logout-renamed-{forget}"));
+            let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
+            let entry = ctx.key_entry().unwrap();
+            let [work, brand] = ["work", "brand2"].map(|n| ProfileName::parse(n).unwrap());
+            let other = crate::config::update(&ctx.store_cfg, |cfg| {
+                cfg.profiles.rename(&work, &brand)?;
+                cfg.profiles.add(work.clone());
+                store::entry(&cfg.profiles.stored(&work)?)
+            })
+            .unwrap();
+            let key = Secret::new("synthetic-key-0001");
+            store.set_key(&entry, &key).unwrap();
+            store.set_key(&other, &key).unwrap();
+            let out = sign_out(&ctx, &store, forget).unwrap();
+            assert_eq!(out.profile, brand);
+            assert!(out.removed);
+            assert!(!store.has_key(&entry).unwrap() && store.has_key(&other).unwrap());
+            assert_eq!(ctx.name_now().unwrap(), brand);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -378,18 +442,18 @@ mod tests {
     fn a_forget_sees_a_profile_added_meanwhile() {
         let (dir, ctx) = Ctx::for_test("forget-added");
         let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
-        let entry = ctx.key_entry(&ctx.config().unwrap()).unwrap();
         let key = Secret::new("synthetic-key-0001");
-        store.set_key(&entry, &key).unwrap();
-        crate::config::update(&ctx.store_cfg, |cfg| {
-            cfg.profiles.add(ProfileName::parse("home")?);
-            Ok(())
+        store.set_key(&ctx.key_entry().unwrap(), &key).unwrap();
+        let home = ProfileName::parse("home").unwrap();
+        let home = crate::config::update(&ctx.store_cfg, |cfg| {
+            cfg.profiles.add(home.clone());
+            store::entry(&cfg.profiles.stored(&home)?)
         })
         .unwrap();
-        store.set_key("home/api-key", &key).unwrap();
-        let out = sign_out(&ctx, &store, &entry, true).unwrap();
+        store.set_key(&home, &key).unwrap();
+        let out = sign_out(&ctx, &store, true).unwrap();
         assert!(out.removed && out.vault_kept);
-        assert!(store.has_key("home/api-key").unwrap());
+        assert!(store.has_key(&home).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -51,15 +51,42 @@ was sent.
 
 ### Added
 
-- `bfr profiles list|add|rename|remove|adopt`. A rename moves the profile's
-  key and history. A remove deletes its key, settings and history, and asks
-  first unless `--force`.
-- A new profile keeps its key in the vault as `<profile>/api-key`, under the
-  vault's one keychain key. Adding a profile therefore adds no keychain item.
+- `bfr profiles list|add|rename|remove|adopt|leftovers`. A remove deletes
+  the profile's key, settings and history, and asks first unless `--force`.
+  It needs no vault key, so a lost one does not stop it.
+- A new profile keeps its key in the vault as `<storage name>/api-key`, under
+  the vault's one keychain key. Adding a profile therefore adds no keychain
+  item.
+- A profile gets its storage name when it is added and keeps it through
+  `profiles rename`. So a rename moves nothing, cannot be cut off halfway and
+  can run while a command does. A profile removed and added again has none of
+  the earlier one's key or history.
+- `profiles leftovers` (`profile-leftovers/v1`) lists the keys and histories
+  kept under a storage name no profile has; `--remove <STORAGE_NAME>` removes
+  them (`profile-leftover-removed/v1`). That cannot be undone. It asks first
+  unless `--force`, and another `--config` may have a profile stored there.
+- `posts create` refuses (exit 2) a video that a history no profile has says
+  went to the same channel: one a lost config left, or `history.json` while no
+  profile has adopted it. `--again` posts it. `posts get --video` finds such a
+  post when its channel is one of the key's account.
+- The refusal of a video already sent, by the profile's own history or by one
+  no profile has, carries the reason `already_posted`.
+- `posts recover <STORAGE_NAME|FILE>` (`post-history-recovered/v1`) adds the
+  records of such a history to the profile's. `profiles add` names it on
+  stderr. See "A lost config" in the README.
+- A profile or history that does not read is named on stderr, and the other
+  histories are still looked at.
+- Messages and JSON name the profile as it is called when they are printed,
+  also after a rename while the command ran.
+- Builds between 0.1.0 and 0.2.0 that already had profiles kept them under
+  their names. Their config, vault and histories work as they are, with no
+  new sign-in. Once this version adds, adopts or renames a profile, those
+  builds refuse the config. 0.1.x still reads it.
+- `profiles add`, `adopt` and `rename` refuse the name `drive` (exit 2).
 - Settings are per profile (`profiles.<name>.organization`). With
   `--profile`, `config show` prints that profile's settings. Without it,
   `config show` prints the whole file.
-- The duplicate-post history is per profile: `history-<profile>.json`.
+- The duplicate-post history is per profile: `history-<storage name>.json`.
 - `auth status`, `auth login` (with or without `--no-verify`) and
   `auth set-credential` report `profile`. `auth logout` reports `profile`
   and `vault_kept`: whether the vault's key was left in place, which it
@@ -76,7 +103,7 @@ was sent.
 - `auth logout --forget` removes that profile's key and settings. It
   removes the vault's key only when the vault is then empty, so any other
   key is kept: another profile's, one still waiting for `profiles adopt`,
-  or one a stopped `profiles rename` left. Before, it cleared the whole
+  or one `profiles leftovers` lists. Before, it cleared the whole
   vault and config.
 - `entries_cleared` in the JSON of `auth logout` is now always 0, as only an
   empty vault is cleared. It stays for compatibility; read `vault_kept`.
@@ -85,9 +112,9 @@ was sent.
   again with `auth login`. The errors name the directory.
 - `posts create` checks the profile and the history again, and writes its
   record, in one locked step just before it creates the post. A profile
-  renamed or removed during the upload stops it with exit 2 and no post. So
-  does another run that sent the same video meanwhile. A rename after that
-  takes the record along.
+  removed during the upload stops it with exit 2 and no post. So does another
+  run that sent the same video meanwhile. A rename does not stop it, and the
+  record stays with the profile.
 - Once Buffer has made the post, `posts create` succeeds even when the
   history cannot be updated, and says so on stderr.
 - `auth login` puts the earlier key back when it cannot record the new
@@ -98,11 +125,16 @@ was sent.
   `~/.config/bfr/` (`config.json.lock`). It protects only between copies of
   bfr on 0.2.0 or later.
 - `auth login`, `auth set-credential` and the organization lookup write
-  nothing, and exit 2, when the profile was removed, renamed or replaced
-  while they ran.
-- A `profiles rename` or `remove` that stops partway finishes when it is
-  run again.
-- cli-common v0.51.0, up from v0.46.0.
+  nothing, and exit 2, when the profile was removed while they ran, also
+  when another one has its name by then. After a rename they write under the
+  new name.
+- A key is stored and removed under a lock, `~/.config/bfr/token-refresh.lock`.
+  `auth login`, `auth set-credential`, `auth logout` and `profiles remove`
+  exit 5 when another process holds it for longer than they wait. The first
+  two then stored nothing. After the other two the key may already be gone,
+  and the profile of a `remove` is still listed: run the command again.
+- A `profiles remove` that stops partway finishes when it is run again.
+- cli-common v0.55.0, up from v0.46.0.
 
 ### Rolling back to 0.1.x
 
@@ -169,6 +201,10 @@ so running it twice is safe. The `cp` keeps what 0.1.x last wrote for another
 rollback, and never a config with `profiles`, which 0.1.x did not write. The `mv` brings back every profile, the adopted one still marked
 as such, so do not run `profiles adopt` again. Each finds its own key and
 post history, and the adopted one has what 0.1.x posted meanwhile.
+
+Without `config.json.profiles` the profiles' histories belong to no profile.
+`posts create` still refuses what they hold, unless `--again`. To give each
+profile its history back, follow "A lost config" in the README.
 
 Then, before anything else and with `BFR_ORG` unset, run `bfr --profile <NAME>
 auth status --check` for the adopted profile. Its key is the one 0.1.x stored last, and its settings

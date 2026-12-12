@@ -1,0 +1,11 @@
+{
+  "organization": "000000000000000000000b01",
+  "profiles": {
+    "home": {
+      "organization": "000000000000000000000b02"
+    },
+    "work": {
+      "legacy_credential": "api-key"
+    }
+  }
+}

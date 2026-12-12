@@ -75,9 +75,9 @@ smoke: build
 	@$(HERMETIC) ./target/debug/$(BIN) --profile smoke posts create --channel tiktok --video $(SMOKE_DIR)/clip.mp4 \
 		--caption hi --json >/dev/null 2>&1; \
 		test $$? -eq 6 || { echo "smoke: a post without --force did not exit 6"; exit 1; }
-	@for c in "profiles list" "profiles add" "profiles rename" "profiles remove" "profiles adopt" "auth login" "auth status" "auth logout" "auth set-credential" "auth key" \
+	@for c in "profiles list" "profiles add" "profiles rename" "profiles remove" "profiles adopt" "profiles leftovers" "auth login" "auth status" "auth logout" "auth set-credential" "auth key" \
 		account "channels list" "channels get" "media upload" "media get" "posts create" \
-		"posts get" "posts list" "posts delete" limits api "config show" "config set" \
+		"posts get" "posts list" "posts delete" "posts recover" limits api "config show" "config set" \
 		"config unset" "config path" self-update; do \
 		./target/debug/$(BIN) $$c --help >/dev/null || exit 1; done
 	@echo "smoke ok"

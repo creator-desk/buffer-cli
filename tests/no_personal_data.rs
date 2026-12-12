@@ -265,7 +265,7 @@ fn no_tracked_file_is_a_raw_capture_or_a_report() {
 #[test]
 fn fixtures_are_invented() {
     fn id_like(key: &str) -> bool {
-        key == "id" || key.ends_with("Id") || key.ends_with("_id")
+        matches!(key, "id" | "organization") || key.ends_with("Id") || key.ends_with("_id")
     }
     fn invented_url(s: &str) -> bool {
         let rest = s.split("://").nth(1).unwrap_or("");
@@ -312,7 +312,8 @@ fn fixtures_are_invented() {
     }
     let mut checked = 0;
     let mut findings = Vec::new();
-    for entry in std::fs::read_dir(format!("{}/tests/fixtures/buffer", root())).unwrap() {
+    let dirs = ["buffer", "upgrade"].map(|d| format!("{}/tests/fixtures/{d}", root()));
+    for entry in dirs.iter().flat_map(|d| std::fs::read_dir(d).unwrap()) {
         let path = entry.unwrap().path();
         let name = path.display().to_string();
         if name.ends_with(".json") {

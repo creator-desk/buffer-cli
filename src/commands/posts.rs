@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-use pk_cli_config::profile::ProfileName;
 use pk_cli_core::transport::Transport;
 use pk_cli_core::{confirm, output, CliError};
 use serde_json::{json, Value};
@@ -11,7 +10,8 @@ use serde_json::{json, Value};
 use super::{one_line, Ctx};
 use crate::buffer::{self, NewPost};
 use crate::cli::{CreateArgs, GetArgs, ListArgs, PostsCmd};
-use crate::client::{Client, OUTCOME_UNKNOWN};
+use crate::client::{Client, ALREADY_POSTED, OUTCOME_UNKNOWN};
+use crate::config::Config;
 use crate::history::{self, History, Record};
 use crate::upload::{self, Uploader};
 use crate::{config, time};
@@ -27,68 +27,48 @@ pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
         PostsCmd::Create(a) => create(ctx, a),
         PostsCmd::Get(a) => get(ctx, a),
         PostsCmd::List(a) => list(ctx, a),
+        PostsCmd::Recover { from } => recover(ctx, from),
         PostsCmd::Delete { id, force } => delete(ctx, id, *force),
     }
 }
 
-/// The history of this run's profile, to look in.
+/// The history of this run's profile. Its file is the same whatever the
+/// profile is called by now.
 fn history(ctx: &Ctx) -> Result<History, CliError> {
-    history_of(ctx, &ctx.config()?, ctx.profile()?)
-}
-
-fn history_of(ctx: &Ctx, cfg: &config::Config, name: &ProfileName) -> Result<History, CliError> {
     Ok(History::beside(
         &ctx.store_cfg.path()?,
-        &history::file_name(name.as_str(), cfg.is_adopted(name)),
+        &history::file_name(ctx.profile()?),
     ))
 }
 
 /// Record a post about to be created. One step under the config's lock,
-/// where `profiles rename|remove` move or drop the history: the profile
-/// must still be the one this run started with (`entry`, where its key
-/// was), or the record would go to a file no profile reads and the video
-/// could be posted twice. The history is looked at again too, since
-/// another run may have sent the video during the upload.
-fn record_before_sending(
-    ctx: &Ctx,
-    entry: &str,
-    record: &Record,
-    a: &CreateArgs,
-) -> Result<(), CliError> {
+/// where `profiles remove` drops the history: the profile must still be the
+/// one this run started with, or the record would go to a file no profile
+/// reads and the video could be posted twice. The history is looked at again
+/// too, since another run may have sent the video during the upload.
+fn record_before_sending(ctx: &Ctx, record: &Record, a: &CreateArgs) -> Result<(), CliError> {
     config::update(&ctx.store_cfg, |cfg| {
-        ctx.still_here(cfg, Some(entry)).map_err(|e| {
+        ctx.still_here(cfg).map_err(|e| {
             e.with_remedy(format!(
                 "no post was made; `{} profiles list` names the profiles there are now",
                 crate::BIN
             ))
         })?;
-        let history = history_of(ctx, cfg, ctx.profile()?)?;
         if !a.again {
-            if let Some(r) = history.find(&record.sha256, Some(&record.channel_id))? {
-                return Err(sent_before(&r, &a.video));
-            }
+            // What this look could not read was said before the upload.
+            refuse_repeat(ctx, cfg, &record.sha256, &record.channel_id, &a.video)?;
         }
-        history.put(record)
+        history(ctx)?.put(record)
     })
 }
 
-/// Change the record of `asset_id` after Buffer answered, in whichever
-/// profile's history holds it now: a rename since took it along. With the
-/// profile removed there is none, and no file is made for it. What Buffer
-/// did is already decided, so a failure here is a note, never the
-/// command's result.
-fn settle_record(ctx: &Ctx, asset_id: &str, change: impl FnOnce(&History) -> Result<(), CliError>) {
-    let settled = config::update(&ctx.store_cfg, |cfg| {
-        for name in cfg.profiles.names() {
-            let history = history_of(ctx, cfg, name)?;
-            let holds = history
-                .records()
-                .is_ok_and(|all| all.iter().any(|r| r.asset_id == asset_id));
-            if holds {
-                return change(&history);
-            }
-        }
-        Ok(())
+/// Change the post's record after Buffer answered. With the profile removed
+/// meanwhile there is none, and no file is made for it. What Buffer did is
+/// already decided, so a failure here is a note, never the command's result.
+fn settle_record(ctx: &Ctx, change: impl FnOnce(&History) -> Result<(), CliError>) {
+    let settled = config::update(&ctx.store_cfg, |cfg| match ctx.still_here(cfg) {
+        Ok(_) => change(&history(ctx)?),
+        Err(_) => Ok(()),
     });
     if let Err(e) = settled {
         ctx.note(format!("The post history was not updated: {e}"));
@@ -124,12 +104,10 @@ fn due_at(at: Option<&str>, now: i64) -> Result<Option<String>, CliError> {
 }
 
 fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
-    let bfr = crate::bfr();
     // Everything that can be checked here is checked before the keychain or
     // the network.
     let cfg = ctx.config()?;
     ctx.chosen_org(&cfg)?;
-    let entry = ctx.key_entry(&cfg)?;
     upload::check_video(&a.video)?;
     let text = caption(a)?;
     let due = due_at(a.at.as_deref(), crate::now() as i64)?;
@@ -137,7 +115,6 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
         confirm::require_confirmable(a.force, ctx.common.interactive(), "creating a post")?;
     }
     let sha = history::file_sha256(&a.video)?;
-    let history = history(ctx)?;
 
     let transport = ctx.transport()?;
     let client = ctx.client(&transport)?;
@@ -175,9 +152,13 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
         )));
     }
     if !a.again {
-        if let Some(r) = history.find(&sha, Some(&channel_id))? {
-            return Err(sent_before(&r, &a.video));
-        }
+        say_unread(&refuse_repeat(
+            ctx,
+            &ctx.config()?,
+            &sha,
+            &channel_id,
+            &a.video,
+        )?);
     }
     let tiktok = tiktok_flags.then(|| {
         let mut t = json!({});
@@ -259,7 +240,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
         post_id: None,
         created_at: pk_cli_core::dates::fmt_rfc3339(crate::now() as i64),
     };
-    record_before_sending(ctx, &entry, &record, a)?;
+    record_before_sending(ctx, &record, a)?;
 
     let new = NewPost {
         channel_id: &channel_id,
@@ -277,12 +258,12 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
             return Err(e);
         }
         Err(e) => {
-            settle_record(ctx, &asset_id, |h| h.remove(&asset_id));
+            settle_record(ctx, |h| h.remove(&asset_id));
             return Err(e);
         }
     };
     record.post_id = post["id"].as_str().map(str::to_string);
-    settle_record(ctx, &asset_id, |h| h.put(&record));
+    settle_record(ctx, |h| h.put(&record));
 
     let mut v = buffer::post_json(&post);
     v["channel_name"] = ch["name"].clone();
@@ -298,36 +279,125 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
             None => println!("Buffer publishes it from the queue."),
         }
         println!(
-            "`{bfr} posts get {}` shows its status and, once sent, its link.",
+            "`{} posts get {}` shows its status and, once sent, its link.",
+            crate::bfr(),
             v["id"].as_str().unwrap_or("")
         );
     });
     Ok(())
 }
 
-fn sent_before(r: &Record, video: &Path) -> CliError {
+/// Refuse a video the profile's own history says went to this channel, or one
+/// that no profile has says so: the config was lost or made anew, or
+/// `history.json` was not adopted. The channel is Buffer's id for it, so it is
+/// the same post whoever the history was. Returns what could not be read.
+fn refuse_repeat(
+    ctx: &Ctx,
+    cfg: &Config,
+    sha256: &str,
+    channel_id: &str,
+    video: &Path,
+) -> Result<Vec<String>, CliError> {
+    if let Some(r) = history(ctx)?.find(sha256, Some(channel_id))? {
+        return Err(sent_before(&r, video, None));
+    }
+    let mut ownerless = history::ownerless(&ctx.store_cfg.path()?, &cfg.profiles);
+    match ownerless.find(sha256, |c| c == channel_id) {
+        Some((file, r)) => Err(sent_before(&r, video, Some(&file))),
+        None => Ok(ownerless.problems),
+    }
+}
+
+/// Say what the look for an earlier post could not read. Also with
+/// `--quiet`: the post may be one that went out before.
+fn say_unread(problems: &[String]) {
+    if !problems.is_empty() {
+        eprintln!(
+            "warning: not every post history could be looked at, so a post they hold is not \
+             known: {}",
+            problems.join("; ")
+        );
+    }
+}
+
+/// The refusal of a video already sent. `lost` is the file of the history no
+/// profile has that says so, when it is not the profile's own.
+fn sent_before(r: &Record, video: &Path, lost: Option<&str>) -> CliError {
     let bfr = crate::bfr();
+    let (by, recover) = match lost {
+        Some(file) => {
+            // As `profiles leftovers` lists it.
+            let name =
+                history::storage_of(file).map_or(file.to_string(), |storage| storage.to_string());
+            (
+                format!(
+                    ", says the post history kept under `{name}`, which this config lost track of"
+                ),
+                format!("`{bfr} posts recover {name}` takes that history over (README, \"A lost config\"); "),
+            )
+        }
+        None => Default::default(),
+    };
     match &r.post_id {
         Some(id) => CliError::Usage(format!(
-            "{} went to channel {} before, as post {id} ({})",
+            "{} went to channel {} before, as post {id} ({}){by}",
             video.display(),
             r.channel_id,
             r.created_at
         ))
         .with_remedy(format!(
-            "`{bfr} posts get {id}` shows it; pass --again to post it once more"
+            "`{bfr} posts get {id}` shows it; {recover}pass --again to post it once more"
         )),
         None => CliError::Usage(format!(
-            "{} was sent to channel {} before ({}) and Buffer never confirmed the post",
+            "{} was sent to channel {} before ({}) and Buffer never confirmed the post{by}",
             video.display(),
             r.channel_id,
             r.created_at
         ))
         .with_remedy(format!(
-            "`{bfr} posts get --video {}` looks for it; pass --again to send it anyway",
+            "`{bfr} posts get --video {}` looks for it; {recover}pass --again to send it anyway",
             video.display()
         )),
     }
+    .because(ALREADY_POSTED)
+}
+
+/// `bfr posts recover`: the records of a history no profile has, added to
+/// this profile's. In one step under the config's lock, like every other
+/// history write.
+fn recover(ctx: &Ctx, from: &str) -> Result<(), CliError> {
+    let path = ctx.store_cfg.path()?;
+    let (name, file, added, records) = config::update(&ctx.store_cfg, |cfg| {
+        let name = ctx.still_here(cfg)?;
+        let ownerless = history::ownerless(&path, &cfg.profiles);
+        let Some(lost) = ownerless.named(from) else {
+            say_unread(&ownerless.problems);
+            return Err(CliError::NotFound(format!(
+                "there is no post history `{from}` that no profile has"
+            ))
+            .with_remedy(format!("`{} profiles leftovers` lists them", crate::BIN)));
+        };
+        let own = history(ctx)?;
+        let added = own.take_over(lost)?;
+        Ok((name, lost.file(), added, own.records()?.len()))
+    })?;
+    output::emit(
+        ctx.json(),
+        "post-history-recovered",
+        json!({
+            "profile": name.as_str(),
+            "file": file,
+            "added": added,
+            "records": records,
+        }),
+        |_| {
+            println!(
+                "Took {added} record(s) from {file} into the post history of `{name}`, which \
+                 now has {records}. {file} stays as it was."
+            )
+        },
+    );
+    Ok(())
 }
 
 /// Poll the `assets` query until the asset is ready: 5 s first, doubling,
@@ -338,7 +408,6 @@ fn wait_ready<T: Transport>(
     org: &str,
     id: &str,
 ) -> Result<(), CliError> {
-    let bfr = crate::bfr();
     let mut wait = Duration::from_secs(5);
     let mut waited = Duration::ZERO;
     while waited < Duration::from_secs(300) {
@@ -369,11 +438,13 @@ fn wait_ready<T: Transport>(
     Err(CliError::Upstream(format!(
         "Buffer was still processing the video after five minutes (asset {id})"
     ))
-    .with_remedy(format!("`{bfr} media get {id}` shows when it is ready")))
+    .with_remedy(format!(
+        "`{} media get {id}` shows when it is ready",
+        crate::bfr()
+    )))
 }
 
 fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
-    let bfr = crate::bfr();
     let cfg = ctx.config()?;
     ctx.chosen_org(&cfg)?;
     if let Some(id) = &a.id {
@@ -396,8 +467,11 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
     }
     let sha = history::file_sha256(video)?;
     let history = history(ctx)?;
-    let any = history.find(&sha, None)?;
-    if any.is_none() {
+    // With no record of its own, the histories no profile has: `posts create`
+    // refuses what they hold, so this finds it.
+    let mut ownerless = history::ownerless(&ctx.store_cfg.path()?, &cfg.profiles);
+    if history.find(&sha, None)?.is_none() && ownerless.find(&sha, |_| true).is_none() {
+        say_unread(&ownerless.problems);
         return Err(CliError::NotFound(format!(
             "{} was never sent from this machine",
             video.display()
@@ -418,10 +492,30 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
         }
         Some(c) => Some(config::check_id(c, "--channel")?),
     };
-    let Some(mut record) = history.find(&sha, channel_id.as_deref())? else {
+    let found = match history.find(&sha, channel_id.as_deref())? {
+        Some(record) => Some(record),
+        None => {
+            let asked = |c: &str| channel_id.as_deref().is_none_or(|only| c == only);
+            // Buffer is asked only about a record there is. Another account's
+            // is not this one's post, and no post found for it is no reason
+            // to send the video again.
+            let mine = match ownerless.find(&sha, asked) {
+                Some(_) => channels_of_the_account(&client)?,
+                None => Vec::new(),
+            };
+            let wanted = |c: &str| asked(c) && mine.iter().any(|m| m == c);
+            ownerless.find(&sha, wanted).map(|(_, record)| record)
+        }
+    };
+    let Some(mut record) = found else {
+        say_unread(&ownerless.problems);
         return Err(CliError::NotFound(format!(
-            "{} was never sent to that channel from this machine",
-            video.display()
+            "{} was never sent to {} from this machine",
+            video.display(),
+            match &a.channel {
+                Some(_) => "that channel",
+                None => "a channel of this account",
+            }
         )));
     };
     if let Some(id) = &record.post_id {
@@ -439,7 +533,7 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
     {
         Some(post) => {
             record.post_id = post["id"].as_str().map(str::to_string);
-            settle_record(ctx, &record.asset_id, |h| h.put(&record));
+            settle_record(ctx, |h| h.put(&record));
             emit_post(ctx, post);
             Ok(())
         }
@@ -449,9 +543,26 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
             record.created_at
         ))
         .with_remedy(format!(
-            "send it again with `{bfr} posts create ... --again`"
+            "send it again with `{} posts create ... --again`",
+            crate::bfr()
         ))),
     }
+}
+
+/// The ids of every channel the key reaches, in all its organizations.
+fn channels_of_the_account<T: Transport>(client: &Client<'_, T>) -> Result<Vec<String>, CliError> {
+    let account = buffer::account(client)?;
+    let mut ids = Vec::new();
+    for org in buffer::organizations(&account) {
+        let channels = buffer::channels(client, org["id"].as_str().unwrap_or_default())?;
+        ids.extend(
+            channels
+                .iter()
+                .filter_map(|c| c["id"].as_str())
+                .map(str::to_string),
+        );
+    }
+    Ok(ids)
 }
 
 fn not_found_post(id: &str) -> impl Fn(CliError) -> CliError + '_ {

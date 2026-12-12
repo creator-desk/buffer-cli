@@ -42,6 +42,8 @@ pub struct State {
     pub rate_limited: bool,
     /// `createPost` answers: "ok" (default), "invalid", "limit", "502".
     pub create: String,
+    /// Every request of this GraphQL operation is refused (HTTP 403).
+    pub refused: Option<&'static str>,
     /// The TikTok channel's queue is paused.
     pub paused: bool,
     /// Bytes received by the upload in parts.
@@ -282,6 +284,9 @@ fn graphql(req: &Req, state: &Arc<Mutex<State>>) -> Answer {
     let vars = req.variables();
     let op = req.operation().unwrap_or_default();
     let not_found = || answer(200, fixture("error-not-found.json"));
+    if state.lock().unwrap().refused == Some(op.as_str()) {
+        return answer(403, "");
+    }
     match op.as_str() {
         "Account" | "Limits" => {
             let two = state.lock().unwrap().two_orgs;

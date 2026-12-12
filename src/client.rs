@@ -40,6 +40,10 @@ pub const RATE_LIMITED: Reason = Reason::Provider("rate_limited");
 /// made.
 pub const OUTCOME_UNKNOWN: Reason = Reason::Provider("outcome_unknown");
 
+/// The reason of a refusal because this video was already sent to this
+/// channel, by any history beside the config.
+pub const ALREADY_POSTED: Reason = Reason::Provider("already_posted");
+
 /// The reason a refusal for Buffer's plan limits carries (queued posts per
 /// channel on the free plan).
 pub const LIMIT_REACHED: Reason = Reason::Provider("limit_reached");

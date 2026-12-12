@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use pk_cli_auth::vault::ProfileMove;
-use pk_cli_config::profile::command::{self, update_in, Change, ProfileHost, ProfilesCommand};
+use pk_cli_config::profile::command::{self, Change, ProfileHost, ProfilesCommand};
 use pk_cli_config::profile::{ProfileName, Profiles};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::CliError;
@@ -155,31 +155,28 @@ impl ProfileHost for Host<'_> {
     fn update(&self, change: Change<'_>) -> Result<(), CliError> {
         let pending = self.history_change.take();
         let mut moved = None;
-        let result = update_in(
-            self.config,
-            |cfg: &mut Config| &mut cfg.profiles,
-            &mut |now| {
-                let before = now.clone();
-                change(now)?;
-                // Unchanged: another run did it, the history included.
-                let (old, new) = match pending.as_ref().filter(|_| *now != before) {
-                    None => return Ok(()),
-                    Some(HistoryChange::Move { from, to }) => {
-                        refuse_existing(from, to)?;
-                        (from.clone(), to.clone())
-                    }
-                    // Aside first, deleted once the config is written.
-                    Some(HistoryChange::Remove(file)) => {
-                        (file.clone(), file.with_extension("json.removed"))
-                    }
-                };
-                if old.exists() {
-                    std::fs::rename(&old, &new).map_err(io(&old))?;
-                    moved = Some((old, new));
+        let result = crate::config::update(self.config, |cfg| {
+            let now = &mut cfg.profiles;
+            let before = now.clone();
+            change(now)?;
+            // Unchanged: another run did it, the history included.
+            let (old, new) = match pending.as_ref().filter(|_| *now != before) {
+                None => return Ok(()),
+                Some(HistoryChange::Move { from, to }) => {
+                    refuse_existing(from, to)?;
+                    (from.clone(), to.clone())
                 }
-                Ok(())
-            },
-        );
+                // Aside first, deleted once the config is written.
+                Some(HistoryChange::Remove(file)) => {
+                    (file.clone(), file.with_extension("json.removed"))
+                }
+            };
+            if old.exists() {
+                std::fs::rename(&old, &new).map_err(io(&old))?;
+                moved = Some((old, new));
+            }
+            Ok(())
+        });
         match (&result, &moved, &pending) {
             // The config was not written: the history goes back with it.
             (Err(_), Some((old, new)), _) => std::fs::rename(new, old).map_err(io(new))?,

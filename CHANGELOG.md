@@ -98,15 +98,15 @@ was sent.
 ### Rolling back to 0.1.x
 
 A 0.2.0 config is not one 0.1.x can use safely. 0.1.x reads only the
-top-level `organization`. The first time 0.2.0 moves that value under the
-adopted profile, it first copies the file
-as it was to `config.json.pre-profiles` beside it, once. `auth logout
---forget` and `profiles remove` of the adopted profile remove the copy with
-the account. To go back:
+top-level `organization`. Before 0.2.0 replaces a config 0.1.x wrote, it
+copies it to `config.json.pre-profiles` beside it. There is one copy, always
+of the newest such config: going back, changing a setting and upgrading
+again replaces it. `auth logout --forget` and `profiles remove` of the
+adopted profile remove the copy with the account. To go back:
 
 1. Install 0.1.x.
 2. Restore that copy over `~/.config/bfr/config.json`. If there is no copy,
-   the organization never moved, or its account was forgotten, and the file
+   0.1.x had no organization set, or its account was forgotten, and the file
    works as it is.
 3. Keep using the key from before profiles: the vault entry `api-key` is
    untouched. 0.1.x ignores `profiles`, so keys of profiles added since

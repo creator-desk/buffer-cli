@@ -925,10 +925,10 @@ fn adding_a_profile_says_what_from_before_profiles_is_not_adopted() {
     assert!(!add("last").contains("adopt"));
 }
 
-/// The copy of the earlier config names the account's organization, so
-/// forgetting the adopted profile removes it.
+/// The copy is the newest config from before profiles. It names the
+/// account's organization, so forgetting the adopted profile removes it.
 #[test]
-fn forgetting_the_adopted_profile_removes_the_copy_of_the_earlier_config() {
+fn the_copy_of_the_earlier_config_follows_it_and_goes_with_the_account() {
     let dir = tmp();
     let bfr_dir = dir.join("bfr");
     std::fs::create_dir_all(&bfr_dir).unwrap();
@@ -939,15 +939,19 @@ fn forgetting_the_adopted_profile_removes_the_copy_of_the_earlier_config() {
             &pk_cli_secrets::Secret::new("synthetic-key-0001"),
         )
         .unwrap();
-    std::fs::write(
-        bfr_dir.join("config.json"),
-        r#"{"organization": "000000000000000000000b01"}"#,
-    )
-    .unwrap();
     let run = |args: &[&str]| {
         bare_in(&dir).args(args).assert().success();
     };
-    run(&["profiles", "adopt", "work"]);
+    // The second round is an upgrade after going back to 0.1, which wrote
+    // another organization: the copy follows.
+    for earlier in [
+        r#"{"organization": "000000000000000000000b01"}"#,
+        r#"{"organization": "000000000000000000000b03"}"#,
+    ] {
+        std::fs::write(bfr_dir.join("config.json"), earlier).unwrap();
+        run(&["profiles", "adopt", "work"]);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), earlier);
+    }
     run(&["profiles", "add", "home"]);
     let org = "000000000000000000000b02";
     run(&["--profile", "work", "config", "set", "organization", org]);

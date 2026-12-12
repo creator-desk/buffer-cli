@@ -305,13 +305,19 @@ fn sign_out(ctx: &Ctx, store: &Store, forget: bool) -> Result<SignedOut, CliErro
     })
 }
 
+/// [`sign_out`] under the lock keys are stored under. While another process
+/// holds it the key goes at once, and again after, with what that one stored.
+fn sign_out_locked(ctx: &Ctx, store: &Store, forget: bool) -> Result<SignedOut, CliError> {
+    store.lock().forget(|| sign_out(ctx, store, forget))
+}
+
 fn logout(ctx: &Ctx, forget: bool) -> Result<(), CliError> {
     let store = ctx.store()?;
     let SignedOut {
         profile,
         removed,
         vault_kept,
-    } = store.lock().forget(|| sign_out(ctx, &store, forget))?;
+    } = sign_out_locked(ctx, &store, forget)?;
     output::emit(
         ctx.json(),
         "auth-logout",
@@ -371,6 +377,35 @@ mod tests {
             assert!(cfg.settings(&work).unwrap().organization.is_some());
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A login that holds the lock stores a key after the logout deleted the
+    /// first: the logout waits for it and deletes that one too.
+    #[test]
+    fn a_logout_takes_the_key_a_login_in_flight_stores() {
+        let (dir, ctx) = Ctx::for_test("logout-contended");
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
+        let entry = ctx.key_entry().unwrap();
+        let key = Secret::new("synthetic-key-0001");
+        store.set_key(&entry, &key).unwrap();
+        std::thread::scope(|scope| {
+            let out = store
+                .lock()
+                .hold(|| {
+                    let out = scope.spawn(|| sign_out_locked(&ctx, &store, false));
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while store.has_key(&entry)? {
+                        assert!(std::time::Instant::now() < until, "nothing was deleted");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    store.set_key(&entry, &key)?;
+                    Ok(out)
+                })
+                .unwrap();
+            assert!(out.join().unwrap().unwrap().removed);
+        });
+        assert!(!store.has_key(&entry).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A rename while a logout waits: the profile's own key goes, and the

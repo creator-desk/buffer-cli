@@ -62,7 +62,10 @@ commands that need it. A profile keeps its key (vault entry
 `<storage name>/api-key`), its settings (`profiles.<name>` in the config)
 and its history (`history-<storage name>.json`). Never key anything by the
 profile's name, which a rename changes: use `store::entry` and
-`history::file_name`. The profile that adopted the
+`history::file_name`. `history::ownerless` lists the histories no profile
+has; `posts create` refuses a match there for the same channel like one of
+its own, and the look never fails over one damaged profile or file: it
+returns what it could not read, to be said on stderr. The profile that adopted the
 earlier key (`bfr profiles adopt <NAME>`) keeps the vault entry `api-key`,
 the top-level `organization` (moved under the profile on its first
 settings write) and `history.json`. No variable supplies a key:

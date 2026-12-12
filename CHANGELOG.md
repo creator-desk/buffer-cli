@@ -65,10 +65,15 @@ was sent.
   kept under a storage name no profile has; `--remove <STORAGE_NAME>` removes
   them (`profile-leftover-removed/v1`). That cannot be undone. It asks first
   unless `--force`, and another `--config` may have a profile stored there.
-- `profiles add` warns on stderr when a post history is kept for no profile,
-  and `posts create` when such a history says the video went to that channel
-  before. Neither is refused. "A lost config" in the README puts the history
-  back.
+- `posts create` refuses (exit 2) a video that a history no profile has says
+  went to the same channel: one a lost config left, or `history.json` while no
+  profile has adopted it. `--again` posts it. `posts get --video` finds such a
+  post.
+- `posts recover <STORAGE_NAME|FILE>` (`post-history-recovered/v1`) adds the
+  records of such a history to the profile's. `profiles add` names it on
+  stderr. See "A lost config" in the README.
+- A profile or history that does not read is named on stderr, and the other
+  histories are still looked at.
 - Messages and JSON name the profile as it is called when they are printed,
   also after a rename while the command ran.
 - Builds between 0.1.0 and 0.2.0 that already had profiles kept them under
@@ -122,7 +127,10 @@ was sent.
   when another one has its name by then. After a rename they write under the
   new name.
 - A key is stored and removed under a lock, `~/.config/bfr/token-refresh.lock`.
-  A login that waits too long for it exits 5 and stores nothing.
+  `auth login`, `auth set-credential`, `auth logout` and `profiles remove`
+  exit 5 when another process holds it for longer than they wait. The first
+  two then stored nothing. After the other two the key may already be gone,
+  and the profile of a `remove` is still listed: run the command again.
 - A `profiles remove` that stops partway finishes when it is run again.
 - cli-common v0.55.0, up from v0.46.0.
 

@@ -886,16 +886,19 @@ fn a_remedy_after_a_rename_names_the_profile_it_is_about() {
     assert!(!remedy.contains("--profile work"), "{e}");
 }
 
-/// The README's "A lost config": the history and the key are found again by
-/// the storage name `profiles leftovers` lists, and the video is refused.
+/// The README's "A lost config": the video is refused while the history is
+/// no profile's, `posts get --video` finds its post, and `posts recover`
+/// takes the history over beside what was posted since.
 #[test]
-fn a_lost_configs_history_is_put_back_by_its_storage_name() {
+fn a_lost_configs_history_refuses_a_repeat_and_is_recovered() {
     let w = World::new();
     let (video, caption) = w.media();
     w.json(&create_args(&video, &caption));
     let earlier = w.stored("work").storage().to_string();
-    let config = w.dir.join("bfr/config.json");
-    std::fs::remove_file(&config).unwrap();
+    // The stub gives every upload one asset id; Buffer does not.
+    let file = w.history_file("work");
+    write_history(&w, &file, &video, "000000000000000000000a09");
+    std::fs::remove_file(w.dir.join("bfr/config.json")).unwrap();
 
     let added = w
         .bare()
@@ -904,20 +907,40 @@ fn a_lost_configs_history_is_put_back_by_its_storage_name() {
         .success();
     let said = String::from_utf8_lossy(&added.get_output().stderr).to_string();
     assert!(
-        said.contains(&earlier) && said.contains("A lost config"),
+        said.contains(&earlier) && said.contains("posts recover"),
         "{said}"
     );
-
-    // Signed in again, the post is only warned of.
     w.sign_in("work");
-    let mut args = create_args(&video, &caption);
-    args.push("--dry-run");
-    let warned = w.bfr().args(&args).assert().success();
-    let said = String::from_utf8_lossy(&warned.get_output().stderr).to_string();
-    assert!(
-        said.contains("warning") && said.contains(&earlier),
-        "{said}"
-    );
+
+    // Refused as a post of its own is: the same exit code and reason.
+    let mut dry = create_args(&video, &caption);
+    dry.push("--dry-run");
+    for args in [&create_args(&video, &caption), &dry] {
+        let e = w.fails(args, 2);
+        let error = &e["error"];
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(POST) && message.contains(&earlier), "{e}");
+        assert!(error["reason"].is_null(), "{e}");
+        let remedy = error["remedy"].as_str().unwrap();
+        assert!(
+            remedy.contains(&format!("posts recover {earlier}"))
+                && remedy.contains("A lost config"),
+            "{e}"
+        );
+    }
+    // What a scheduler asks after a refusal.
+    let get = ["posts", "get", "--video", &video, "--channel", "tiktok"];
+    assert_eq!(w.json(&get)["id"], POST);
+    // Another video, posted since; the first one goes only with --again.
+    let other = w.dir.join("other.mp4").display().to_string();
+    std::fs::write(&other, b"another video").unwrap();
+    w.json(&create_args(&other, &caption));
+    let mut again = create_args(&video, &caption);
+    again.push("--again");
+    again.push("--dry-run");
+    assert_eq!(w.json(&again)["dry_run"], true);
+    let posted = w.stub.ops("CreatePost").len();
+    assert_eq!(posted, 2);
 
     let listed = w
         .bare()
@@ -926,17 +949,64 @@ fn a_lost_configs_history_is_put_back_by_its_storage_name() {
         .success();
     let v: Value = serde_json::from_slice(&listed.get_output().stdout).unwrap();
     assert_eq!(v["leftovers"][0]["storage_name"], earlier, "{v}");
-    let text = std::fs::read_to_string(&config).unwrap();
-    let now = w.stored("work").storage().to_string();
-    std::fs::write(&config, text.replace(&now, &earlier)).unwrap();
+    let v = w.json(&["posts", "recover", &earlier]);
+    assert_eq!(v["profile"], "work");
+    assert_eq!(v["file"], format!("history-{earlier}.json"));
+    assert_eq!((&v["added"], &v["records"]), (&1.into(), &2.into()), "{v}");
+    assert_eq!(w.json(&["posts", "recover", &earlier])["added"], 0);
 
-    assert_eq!(w.stored_key("work").as_deref(), Some(KEY));
+    // With the leftover gone, the profile's own history knows both.
+    w.bare()
+        .args(["profiles", "leftovers", "--remove", &earlier, "--force"])
+        .assert()
+        .success();
+    assert_eq!(w.history_files(), [w.history_file("work")]);
+    for video in [&video, &other] {
+        let e = w.fails(&create_args(video, &caption), 2);
+        assert!(!e.to_string().contains(&earlier), "{e}");
+    }
+    assert_eq!(w.stub.ops("CreatePost").len(), posted);
+    w.fails(&["posts", "recover", &earlier], 4);
+}
+
+/// `history.json` while no profile has adopted it counts the same, and a
+/// damaged profile hides neither it nor the result of `profiles add`.
+#[test]
+fn an_unadopted_history_refuses_a_repeat_beside_a_damaged_profile() {
+    let w = World::new();
+    let (video, caption) = w.media();
+    write_history(&w, "history.json", &video, "000000000000000000000a09");
+    let config = w.dir.join("bfr/config.json");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    v["profiles"]["bad"] = serde_json::json!({"storage_name": "Not A Name"});
+    std::fs::write(&config, v.to_string()).unwrap();
+
+    let added = w
+        .bare()
+        .args(["profiles", "add", "other"])
+        .assert()
+        .success();
+    let said = String::from_utf8_lossy(&added.get_output().stderr).to_string();
+    assert!(said.contains("warning") && said.contains("bad"), "{said}");
+
     let e = w.fails(&create_args(&video, &caption), 2);
-    assert!(
-        e["error"]["message"].as_str().unwrap().contains(POST),
-        "{e}"
-    );
-    assert_eq!(w.stub.ops("CreatePost").len(), 1);
+    let message = e["error"]["message"].as_str().unwrap();
+    assert!(message.contains("`history.json`"), "{e}");
+    assert!(w.stub.ops("CreatePost").is_empty());
+
+    w.json(&["posts", "recover", "history.json"]);
+    let e = w.fails(&create_args(&video, &caption), 2);
+    assert!(!e.to_string().contains("history.json"), "{e}");
+
+    // A video no history has goes out, with a word on what was not read.
+    let other = w.dir.join("other.mp4").display().to_string();
+    std::fs::write(&other, b"another video").unwrap();
+    let mut args = create_args(&other, &caption);
+    args.push("--quiet");
+    let out = w.bfr().args(&args).assert().success();
+    let said = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(said.contains("warning") && said.contains("bad"), "{said}");
 }
 
 /// A login whose profile was removed and added again while Buffer answered

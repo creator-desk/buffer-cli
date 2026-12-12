@@ -27,10 +27,12 @@ pub fn run(ctx: &Ctx, cmd: &ProfilesCommand) -> Result<(), CliError> {
     let host = Host::new(&ctx.store_cfg, ctx.store()?, ctx.common.quiet);
     command::run(cmd, &host, &ctx.common)?;
     if let ProfilesCommand::Add { name } = cmd {
-        for note in [host.unadopted(name)?, host.ownerless(name)?]
-            .into_iter()
-            .flatten()
-        {
+        // The profile is added: a look that fails is said, and is never the
+        // command's result.
+        let unadopted = host
+            .unadopted(name)
+            .unwrap_or_else(|e| Some(format!("warning: {}", e.message())));
+        for note in unadopted.into_iter().chain(host.ownerless(name)) {
             ctx.note(note);
         }
     }
@@ -61,8 +63,7 @@ impl<'a> Host<'a> {
 
     /// The directory the histories are in: the config's.
     fn history_dir(&self) -> Result<PathBuf, CliError> {
-        let cfg = self.config.path()?;
-        Ok(cfg.parent().map(PathBuf::from).unwrap_or_default())
+        Ok(history::dir_of(&self.config.path()?).to_path_buf())
     }
 
     /// The histories in [`Host::history_dir`] kept under a storage name, and
@@ -100,24 +101,43 @@ impl<'a> Host<'a> {
         Ok(Some(format!(
             "{what} to no profile yet. If `{added}` is that same Buffer account, run `{BIN} \
              profiles remove {added}`, then `{BIN} profiles adopt {added}`: without it, `{added}` \
-             does not know which videos were already posted."
+             has none of it."
         )))
     }
 
     /// What to say after `profiles add <added>` while a post history is kept
-    /// under a storage name no profile has, as after a config was lost.
-    fn ownerless(&self, added: &str) -> Result<Option<String>, CliError> {
-        let profiles = self.config.load::<Config>()?.profiles;
-        let kept = history::ownerless(&self.config.path()?, &profiles)?;
-        let kept: Vec<String> = kept.iter().map(|(s, _)| format!("`{s}`")).collect();
-        Ok((!kept.is_empty()).then(|| {
-            format!(
+    /// under a storage name no profile has, as after a config was lost, and
+    /// when that could not all be looked at.
+    fn ownerless(&self, added: &str) -> Vec<String> {
+        let look = || -> Result<history::Ownerless, CliError> {
+            let profiles = self.config.load::<Config>()?.profiles;
+            Ok(history::ownerless(&self.config.path()?, &profiles))
+        };
+        let found = look().unwrap_or_else(|e| history::Ownerless {
+            histories: Vec::new(),
+            problems: vec![e.message().to_string()],
+        });
+        let mut notes = Vec::new();
+        // `unadopted` speaks of the file from before profiles.
+        let kept: Vec<String> = (found.histories.iter())
+            .filter_map(|h| history::storage_of(&h.file()))
+            .map(|s| format!("`{s}`"))
+            .collect();
+        if !kept.is_empty() {
+            notes.push(format!(
                 "No profile of this config has the post history kept under {}. If `{added}` is \
-                 that same Buffer account, it does not know which videos were already posted: the \
-                 README's \"A lost config\" puts the history back.",
+                 that same Buffer account, `{BIN} --profile {added} posts recover <STORAGE_NAME>` \
+                 takes it over (README, \"A lost config\").",
                 kept.join(", ")
-            )
-        }))
+            ));
+        }
+        if !found.problems.is_empty() {
+            notes.push(format!(
+                "warning: not every post history could be looked at: {}",
+                found.problems.join("; ")
+            ));
+        }
+        notes
     }
 
     /// The post history from before profiles.

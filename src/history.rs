@@ -38,14 +38,19 @@ impl History {
     /// The history beside `config` (`~/.config/bfr/config.json`) named
     /// `file` ([`file_name`]).
     pub fn beside(config: &Path, file: &str) -> History {
-        let dir = config.parent().unwrap_or(Path::new("."));
         History {
-            path: dir.join(file),
+            path: dir_of(config).join(file),
         }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The file's name, as [`Ownerless`] lists it.
+    pub fn file(&self) -> String {
+        let name = self.path.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
     }
 
     pub fn records(&self) -> Result<Vec<Record>, CliError> {
@@ -71,7 +76,33 @@ impl History {
             Some(r) => *r = record.clone(),
             None => all.push(record.clone()),
         }
-        let text = serde_json::to_string_pretty(&all)
+        self.write(&all)
+    }
+
+    /// Take over the records of `other`, which keeps them: each upload once,
+    /// the confirmed record of two, oldest first. Returns how many records
+    /// are new here or were confirmed by it; running it again changes nothing.
+    pub fn take_over(&self, other: &History) -> Result<usize, CliError> {
+        let mut all = self.records()?;
+        let mut taken = 0;
+        for theirs in other.records()? {
+            match all.iter_mut().find(|r| r.asset_id == theirs.asset_id) {
+                Some(ours) if ours.post_id.is_none() && theirs.post_id.is_some() => *ours = theirs,
+                Some(_) => continue,
+                None => all.push(theirs),
+            }
+            taken += 1;
+        }
+        if taken > 0 {
+            // RFC 3339 in UTC, so the text's order is the time's.
+            all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            self.write(&all)?;
+        }
+        Ok(taken)
+    }
+
+    fn write(&self, records: &[Record]) -> Result<(), CliError> {
+        let text = serde_json::to_string_pretty(records)
             .map_err(|e| CliError::Other(format!("serializing the post history: {e}")))?;
         let io =
             |e: std::io::Error| CliError::Other(format!("writing {}: {e}", self.path.display()));
@@ -89,10 +120,7 @@ impl History {
             return Ok(());
         }
         let kept: Vec<Record> = all.into_iter().filter(|r| r.asset_id != asset_id).collect();
-        let text = serde_json::to_string_pretty(&kept)
-            .map_err(|e| CliError::Other(format!("serializing the post history: {e}")))?;
-        private_file::write(&self.path, text.as_bytes(), Replace::Always)
-            .map_err(|e| CliError::Other(format!("writing {}: {e}", self.path.display())))
+        self.write(&kept)
     }
 
     /// The newest record of this file's contents, on `channel` when given.
@@ -130,29 +158,88 @@ pub fn storage_of(file: &str) -> Option<StorageName> {
     StorageName::parse(storage).ok()
 }
 
-/// The histories beside `config` kept under a storage name none of
-/// `profiles` has: those of a config that was lost or made anew.
-pub fn ownerless(
-    config: &Path,
-    profiles: &Profiles,
-) -> Result<Vec<(StorageName, History)>, CliError> {
-    let used: Result<Vec<_>, _> = profiles.names().map(|n| profiles.stored(n)).collect();
-    let used = used?;
-    Ok(names_beside(config)?
-        .iter()
-        .filter_map(|file| Some((storage_of(file)?, History::beside(config, file))))
-        .filter(|(storage, _)| {
-            !used
-                .iter()
-                .any(|p| p.storage().as_str() == storage.as_str())
+/// The histories no profile has, and what could not be looked at.
+#[derive(Default)]
+pub struct Ownerless {
+    /// [`EARLIER_FILE`] while no profile has adopted it, and those kept under
+    /// a storage name no profile has: of a config that was lost or made anew.
+    pub histories: Vec<History>,
+    /// Why the look was not complete, one line each. A profile whose storage
+    /// name does not read may be the one a history here belongs to.
+    pub problems: Vec<String>,
+}
+
+impl Ownerless {
+    /// The history named `name`: its file, or the storage name it is kept
+    /// under.
+    pub fn named(&self, name: &str) -> Option<&History> {
+        self.histories.iter().find(|h| {
+            let file = h.file();
+            file == name || storage_of(&file).is_some_and(|s| s.as_str() == name)
         })
-        .collect())
+    }
+
+    /// The newest record of this file's contents, on `channel` when given,
+    /// and the history it is in. A history that does not read is added to
+    /// the problems, and the others are still looked at.
+    pub fn find(&mut self, sha256: &str, channel: Option<&str>) -> Option<(String, Record)> {
+        let mut newest: Option<(String, Record)> = None;
+        for h in &self.histories {
+            match h.find(sha256, channel) {
+                Ok(Some(r))
+                    if newest
+                        .as_ref()
+                        .is_none_or(|(_, n)| n.created_at < r.created_at) =>
+                {
+                    newest = Some((h.file(), r))
+                }
+                Ok(_) => {}
+                Err(e) => self.problems.push(e.message().to_string()),
+            }
+        }
+        newest
+    }
+}
+
+/// The histories beside `config` that none of `profiles` has. It never
+/// fails: what it cannot read is in [`Ownerless::problems`], and the rest is
+/// still there.
+pub fn ownerless(config: &Path, profiles: &Profiles) -> Ownerless {
+    let mut found = Ownerless::default();
+    let mut used = Vec::new();
+    for name in profiles.names() {
+        match profiles.stored(name) {
+            Ok(p) => used.push(file_name(&p)),
+            Err(e) => found.problems.push(e.message().to_string()),
+        }
+    }
+    match names_beside(config) {
+        Ok(files) => {
+            found.histories = files
+                .iter()
+                .filter(|f| *f == EARLIER_FILE || storage_of(f).is_some())
+                .filter(|f| !used.contains(f))
+                .map(|f| History::beside(config, f))
+                .collect()
+        }
+        Err(e) => found.problems.push(e.message().to_string()),
+    }
+    found
+}
+
+/// The directory `config` is in; `.` for a bare file name, whose parent is
+/// the empty path.
+pub fn dir_of(config: &Path) -> &Path {
+    match config.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
 }
 
 /// The names of the files beside `config`, sorted; none without its
 /// directory.
 pub fn names_beside(config: &Path) -> Result<Vec<String>, CliError> {
-    let dir = config.parent().unwrap_or(Path::new("."));
+    let dir = dir_of(config);
     let failed = |e| CliError::Other(format!("reading {}: {e}", dir.display()));
     let files = match std::fs::read_dir(dir) {
         Ok(files) => files,
@@ -193,6 +280,117 @@ pub fn file_sha256(path: &Path) -> Result<String, CliError> {
 mod tests {
     use super::*;
     use pk_cli_config::profile::ProfileName;
+
+    #[test]
+    fn a_bare_config_name_is_in_the_current_directory() {
+        for (config, dir) in [
+            ("config.json", "."),
+            ("./config.json", "."),
+            ("sub/config.json", "sub"),
+            ("/etc/config.json", "/etc"),
+        ] {
+            assert_eq!(dir_of(Path::new(config)), Path::new(dir), "{config}");
+        }
+        // Listed, where the empty path would read as no directory at all:
+        // the tests run in the crate's own.
+        let names = names_beside(Path::new("config.json")).unwrap();
+        assert!(names.iter().any(|n| n == "Cargo.toml"), "{names:?}");
+    }
+
+    /// A directory of the test's own, gone after it.
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> TestDir {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = format!("bfr-histories-{}-{n}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            TestDir(dir)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn record(asset: &str, post: Option<&str>, at: &str) -> Record {
+        Record {
+            video: "aurora.mp4".into(),
+            sha256: "00ff".into(),
+            channel_id: "c1".into(),
+            asset_id: asset.into(),
+            post_id: post.map(str::to_string),
+            created_at: at.into(),
+        }
+    }
+
+    #[test]
+    fn a_history_is_taken_over_once_and_in_order() {
+        let dir = TestDir::new();
+        let config = dir.0.join("config.json");
+        let (old, new) = (
+            History::beside(&config, "history-old.json"),
+            History::beside(&config, "history-new.json"),
+        );
+        old.put(&record("a1", Some("p1"), "2026-12-01T00:00:00Z"))
+            .unwrap();
+        old.put(&record("a2", Some("p2"), "2026-12-02T00:00:00Z"))
+            .unwrap();
+        // Posted since the config was lost; `a2` here is not confirmed yet.
+        new.put(&record("a3", Some("p3"), "2026-12-03T00:00:00Z"))
+            .unwrap();
+        new.put(&record("a2", None, "2026-12-02T00:00:00Z"))
+            .unwrap();
+        assert_eq!(new.take_over(&old).unwrap(), 2);
+        let posts = |h: &History| -> Vec<Option<String>> {
+            h.records()
+                .unwrap()
+                .into_iter()
+                .map(|r| r.post_id)
+                .collect()
+        };
+        let want = ["p1", "p2", "p3"].map(|p| Some(p.to_string()));
+        assert_eq!(posts(&new), want);
+        assert_eq!(new.take_over(&old).unwrap(), 0);
+        assert_eq!(posts(&new), want);
+        assert_eq!(posts(&old).len(), 2);
+    }
+
+    /// One damaged profile, or history, does not hide the others'.
+    #[test]
+    fn what_does_not_read_is_named_and_the_rest_is_looked_at() {
+        let dir = TestDir::new();
+        let config = dir.0.join("config.json");
+        let profiles: Profiles = serde_json::from_value(serde_json::json!({
+            "home": {},
+            "bad": {"storage_name": "Not A Name"},
+        }))
+        .unwrap();
+        let at = "2026-12-01T00:00:00Z";
+        for file in ["history-old.json", "history-home.json", EARLIER_FILE] {
+            let h = History::beside(&config, file);
+            h.put(&record(file, Some(file), at)).unwrap();
+        }
+        std::fs::write(dir.0.join("history-broken.json"), "{nope").unwrap();
+        let mut found = ownerless(&config, &profiles);
+        let files: Vec<String> = found.histories.iter().map(History::file).collect();
+        assert_eq!(
+            files,
+            ["history-broken.json", "history-old.json", "history.json"]
+        );
+        assert!(found.named("old").is_some() && found.named("history.json").is_some());
+        assert!(found.named("home").is_none());
+        assert_eq!(found.problems.len(), 1, "{:?}", found.problems);
+        let (file, _) = found.find("00ff", Some("c1")).unwrap();
+        assert_eq!(file, "history-old.json");
+        assert_eq!(found.problems.len(), 2, "{:?}", found.problems);
+        assert!(found.find("00ff", Some("c2")).is_none());
+    }
 
     #[test]
     fn records_are_added_replaced_and_found() {

@@ -39,8 +39,8 @@ bfr profiles leftovers             # keys and histories no profile has
 ```
 
 Coming from 0.1, `adopt` before you add a profile for the same account: a
-new profile does not know which videos 0.1 already posted. `profiles add`
-says so while the earlier key or history belongs to no profile.
+new profile has neither the key nor the history of 0.1. `profiles add` says
+so while the earlier key or history belongs to no profile.
 
 A profile keeps its own key, its own organization setting and its own post
 history. A second brand with its own Buffer account is a second profile.
@@ -58,21 +58,25 @@ there, which this one cannot see.
 
 The config says which storage name is whose. With a config that was lost,
 made anew or put back from before the profile was added, a profile added
-again has no key and no history, and `posts create` would post a video twice.
-`profiles add` and `posts create` warn when they find such a history. To put
-it back:
+again has no key and no history. `posts create` still refuses (exit 2) a
+video that a history no profile has says went to the same channel, as it
+refuses one from the profile's own history; `--again` posts it. `history.json`
+counts too while no profile has adopted it. To give the profile its history
+back:
 
-1. `bfr profiles add work`, if `work` is not there.
+1. `bfr profiles add work`, if `work` is not there, and sign in again.
 2. `bfr profiles leftovers` lists the earlier storage name, say
    `work.0123456789abcdef`.
-3. In the file `bfr config path` names, set the profile's `storage_name` to
-   it: `"profiles": {"work": {"storage_name": "work.0123456789abcdef"}}`.
-4. `bfr --profile work auth status --check`: the key is there again, unless it
-   was removed, and `posts create` refuses what was posted before.
+3. `bfr --profile work posts recover work.0123456789abcdef` adds the records
+   of that history to the profile's own. What was posted since the loss stays
+   in it. Running it twice changes nothing.
+4. `bfr profiles leftovers --remove work.0123456789abcdef` then removes the
+   earlier history and key. Do this last: before step 3 it deletes the only
+   record of those posts.
 
-Anything stored under the name that step 3 replaced shows up as a leftover.
-The history of a key from before profiles is not lost: run `bfr profiles
-adopt <NAME>` again.
+For `history.json`, `bfr profiles adopt <NAME>` is the way when the profile is
+not there yet, and `posts recover history.json` when it is. A history or a
+profile that does not read is named on stderr, and the others still count.
 
 ## Sign in
 
@@ -128,6 +132,7 @@ bfr --profile work posts list --channel tiktok --status scheduled,sent,error
 bfr --profile work posts get <POST_ID>         # status, scheduled_at, sent_at, url once sent
 bfr --profile work posts get --video clip.mp4  # the post this machine made from that file
 bfr --profile work posts delete <POST_ID> --force
+bfr --profile work posts recover <STORAGE_NAME> # take over a history no profile has
 ```
 
 ## Limits
@@ -143,10 +148,10 @@ for a minute or less is waited out; a longer one exits 5 with reason
 | Code | Meaning |
 |---|---|
 | 0 | done |
-| 2 | refused input: a bad argument, a missing or unknown `--profile`, or Buffer refusing the post (`InvalidInputError`) |
+| 2 | refused input: a bad argument, a missing or unknown `--profile`, a video already sent to that channel, or Buffer refusing the post (`InvalidInputError`) |
 | 3 | no key, or a key Buffer refuses or that lacks a scope |
 | 4 | not found |
-| 5 | Buffer failed or is rate limited (`reason`: `rate_limited`, `limit_reached`, `outcome_unknown`), or another run held the config's lock for 10 seconds (try again) |
+| 5 | Buffer failed or is rate limited (`reason`: `rate_limited`, `limit_reached`, `outcome_unknown`), or another run held the config's lock for 10 seconds or the key lock for longer than the command waits: run it again (after `auth logout` or `profiles remove` the key may already be gone) |
 | 6 | a change that needs `--force` without a terminal |
 
 With `--json`, a failure is one document: `{"error": {"code", "message",

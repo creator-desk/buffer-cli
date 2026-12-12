@@ -446,6 +446,37 @@ mod tests {
         }
     }
 
+    /// A removal holds the lock while a login is about to store its key: the
+    /// key is stored only after the wait, so not at all.
+    #[test]
+    fn a_key_waits_for_the_lock_and_finds_the_profile_gone() {
+        let (dir, ctx) = Ctx::for_test("store-key-contended");
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
+        let entry = ctx.key_entry().unwrap();
+        let key = Secret::new("synthetic-key-0001");
+        std::thread::scope(|scope| {
+            let stored = store
+                .lock()
+                .hold(|| {
+                    let stored = scope.spawn(|| ctx.store_key(&store, &key));
+                    // Long enough for a write that takes no lock to land.
+                    for _ in 0..50 {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        assert!(!store.has_key(&entry)?, "stored without the lock");
+                    }
+                    crate::config::update(&ctx.store_cfg, |cfg| {
+                        cfg.profiles.remove(&name("work"));
+                        Ok(())
+                    })?;
+                    Ok(stored)
+                })
+                .unwrap();
+            assert_eq!(stored.join().unwrap().unwrap_err().exit_code(), 2);
+        });
+        assert!(store.vault().list().unwrap().names.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn one_line_flattens_and_cuts() {
         assert_eq!(one_line("a\nb\tc", 10), "a b c");

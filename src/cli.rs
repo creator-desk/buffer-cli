@@ -154,6 +154,14 @@ pub enum PostsCmd {
     /// A channel's posts, newest first (post-list/v1).
     #[command(visible_alias = "ls")]
     List(ListArgs),
+    /// Add the records of a post history no profile has to this profile's:
+    /// one a lost config left, or history.json, which none has adopted
+    /// (post-history-recovered/v1). The other file stays. Sends nothing.
+    Recover {
+        /// The storage name `profiles leftovers` lists, or the file's name.
+        #[arg(value_name = "STORAGE_NAME|FILE")]
+        from: String,
+    },
     /// Delete a post from Buffer; one already sent stays on the network.
     /// Asks first unless --force.
     Delete {
@@ -199,7 +207,8 @@ pub struct CreateArgs {
     /// TikTok: a paid partnership with another brand ("Paid partnership").
     #[arg(long)]
     pub branded_content: bool,
-    /// Send a video this machine already sent to this channel.
+    /// Send a video this machine already sent to this channel, also when
+    /// only a history no profile has says so.
     #[arg(long)]
     pub again: bool,
     /// Resolve the channel and check everything, without uploading or

@@ -110,27 +110,58 @@ that copy with the account.
 
 To go back:
 
-1. `cd ~/.config/bfr && cp config.json config.json.profiles`
-2. `cp config.json.pre-profiles config.json`. If there is no such copy,
-   0.1.x had no organization set or its account was forgotten:
-   `echo '{}' > config.json`.
-3. Install 0.1.x. It uses the key and post history from before profiles
-   (the vault entry `api-key` and `history.json`), which the adopted
-   profile shares. It does not see the other profiles' keys and histories,
-   and leaves them as they are.
+1. Install 0.1.x. Until the next step is done, run nothing with it.
+2. Save the 0.2.0 config, then restore 0.1.x's:
 
-Never run `auth logout --forget` on 0.1.x: it clears the whole vault, every
-profile's key included.
+   ```sh
+   test ! -e ~/.config/bfr/config.json.profiles &&
+     cp ~/.config/bfr/config.json ~/.config/bfr/config.json.profiles &&
+     if test -e ~/.config/bfr/config.json.pre-profiles; then
+       cp ~/.config/bfr/config.json.pre-profiles ~/.config/bfr/config.json
+     else
+       echo '{}' > ~/.config/bfr/config.json
+     fi
+   ```
 
-To return to 0.2.0 with the profiles as they were:
+   It stops without changing anything when `config.json.profiles` is there
+   already, so running it twice is safe. If that file is from an earlier
+   rollback, move it away first. With no `config.json.pre-profiles`, 0.1.x
+   had no organization set or its account was forgotten, and it starts with
+   no settings.
+3. 0.1.x uses the vault entry `api-key` and `history.json`, which the
+   adopted profile shares, so a key that profile changed on 0.2.0 is the one
+   0.1.x finds. If there is no adopted profile, or it was removed or signed
+   out, run `bfr auth login`.
+4. An organization set on 0.2.0 by `auth login`, `config set` or `config
+   unset`, or looked up by another command, is not in the restored file: run
+   `bfr config set organization <ID>` again if it differs.
 
-1. Install 0.2.0. Before running it, `cd ~/.config/bfr` and keep what 0.1.x
-   last wrote: `cp config.json config.json.pre-profiles`.
-2. `cp config.json.profiles config.json && rm config.json.profiles`
-3. `bfr --profile <NAME> auth status --check` for each profile. If you
-   signed in to another account or changed the organization on 0.1.x, sign
-   the adopted profile in again with `auth login --overwrite`, or run
-   `config set organization <ID>`: its saved settings are the older ones.
+0.1.x does not see the keys and histories of profiles added on 0.2.0, and
+leaves them as they are. Never run `bfr auth logout --forget` on 0.1.x: it
+clears the whole vault, every profile's key included. No bfr command removes
+`config.json.profiles`, which names your organizations: delete it if you are
+not returning to 0.2.0.
+
+To return to 0.2.0 with the profiles as they were, install it and, before any
+other `bfr` command, run:
+
+```sh
+test -e ~/.config/bfr/config.json.profiles &&
+  cp ~/.config/bfr/config.json ~/.config/bfr/config.json.pre-profiles &&
+  mv ~/.config/bfr/config.json.profiles ~/.config/bfr/config.json
+```
+
+It stops without changing anything when there is no `config.json.profiles`,
+so running it twice is safe. The `cp` keeps what 0.1.x last wrote for another
+rollback. The `mv` brings back every profile, the adopted one still marked
+as such, so do not run `profiles adopt` again. Each finds its own key and
+post history, and the adopted one has what 0.1.x posted meanwhile.
+
+An organization set on 0.1.x by `auth login`, `config set` or `config unset`
+is not in the file. If 0.1.x signed in to another account, or signed out, run
+`bfr --profile <NAME> auth login --overwrite` for the adopted profile. If only
+the organization changed, run `bfr --profile <NAME> config set organization
+<ID>`.
 
 ## 0.1.0
 

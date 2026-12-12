@@ -891,36 +891,80 @@ fn a_post_history_without_a_key_is_adopted() {
     w.refuses_a_repeat(&video, &caption);
 }
 
-/// The CHANGELOG's "Rolling back to 0.1.x", step by step, and the way back.
+/// The `sh` blocks under "Rolling back to 0.1.x" in CHANGELOG.md: the way
+/// back to 0.1, then the way to 0.2 again.
+#[cfg(unix)]
+fn rollback_steps() -> [String; 2] {
+    let text =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/CHANGELOG.md")).unwrap();
+    let section = text.split_once("### Rolling back to 0.1.x").unwrap().1;
+    let section = section.split_once("\n## ").unwrap().0;
+    let blocks: Vec<String> = section
+        .split("```sh")
+        .skip(1)
+        .map(|block| block.split_once("```").unwrap().0.to_string())
+        .collect();
+    blocks.try_into().expect("two sh blocks")
+}
+
+#[cfg(unix)]
 #[test]
-fn the_profiles_come_back_after_a_rollback() {
+fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
+    let [back, again] = rollback_steps();
     let (w, video, caption) = world_of_0_1(true);
-    let path = |name: &str| w.dir.join("bfr").join(name);
-    let cp = |from: &str, to: &str| {
-        std::fs::copy(path(from), path(to)).unwrap();
-    };
-    let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
-    let earlier = read("config.json");
+    let dir = w.dir.join("bfr");
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let of_0_1 = read("config.json");
     for args in [["profiles", "adopt", "work"], ["profiles", "add", "home"]] {
         w.bare().args(args).assert().success();
     }
     w.sign_in("home");
     w.json(&["config", "set", "organization", ORG]);
-    let profiles = read("config.json");
+    let of_0_2 = read("config.json");
 
-    // Going back.
-    cp("config.json", "config.json.profiles");
-    cp("config.json.pre-profiles", "config.json");
-    assert_eq!(read("config.json"), earlier);
-    // 0.1 writes its one setting, and no `profiles`.
+    // The steps as written, with ~/.config/bfr the test's directory.
+    let home = w.dir.join("shell-home");
+    std::fs::create_dir_all(home.join(".config")).unwrap();
+    std::os::unix::fs::symlink(&dir, home.join(".config/bfr")).unwrap();
+    let sh = |script: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", script])
+            .env("HOME", &home)
+            .status()
+            .unwrap()
+            .success()
+    };
+    let files = || {
+        let mut all: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+            .collect();
+        all.sort();
+        all
+    };
+    // Each block works once; run again, it stops and changes nothing.
+    let run = |script: &str| {
+        assert!(sh(script), "{script}");
+        let after = files();
+        assert!(!sh(script), "ran twice: {script}");
+        assert_eq!(files(), after, "{script}");
+    };
+    run(&back);
+    assert_eq!(read("config.json"), of_0_1);
+    assert_eq!(read("config.json.profiles"), of_0_2);
+
+    // 0.1 writes its one setting, and no `profiles`. Its block run once
+    // more does not undo that.
     let by_0_1 = r#"{"organization": "000000000000000000000b09"}"#;
-    std::fs::write(path("config.json"), by_0_1).unwrap();
+    std::fs::write(dir.join("config.json"), by_0_1).unwrap();
+    assert!(!sh(&back));
+    assert_eq!(read("config.json"), by_0_1);
 
-    // Returning.
-    cp("config.json", "config.json.pre-profiles");
-    cp("config.json.profiles", "config.json");
-    std::fs::remove_file(path("config.json.profiles")).unwrap();
-    assert_eq!(read("config.json"), profiles);
+    run(&again);
+    assert!(!dir.join("config.json.profiles").exists());
+    assert_eq!(read("config.json"), of_0_2);
     for name in ["work", "home"] {
         let out = w
             .as_profile(name)
@@ -936,8 +980,17 @@ fn the_profiles_come_back_after_a_rollback() {
     }
     w.refuses_a_repeat(&video, &caption);
     // A later write leaves the copy: it is what 0.1 last had.
-    w.json(&["config", "set", "organization", ORG]);
+    w.json(&["config", "unset", "organization"]);
     assert_eq!(read("config.json.pre-profiles"), by_0_1);
+
+    // With no copy of 0.1's, it starts with no settings, and the way back
+    // is the same.
+    std::fs::remove_file(dir.join("config.json.pre-profiles")).unwrap();
+    let of_0_2 = read("config.json");
+    run(&back);
+    assert_eq!(read("config.json").trim(), "{}");
+    run(&again);
+    assert_eq!(read("config.json"), of_0_2);
 }
 
 #[test]

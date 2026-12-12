@@ -495,13 +495,15 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
     let found = match history.find(&sha, channel_id.as_deref())? {
         Some(record) => Some(record),
         None => {
-            // Another account's record is not this one's post, and no post
-            // found for it is no reason to send the video again.
-            let mut mine = channels_of_the_account(&client)?;
-            if let Some(only) = &channel_id {
-                mine.retain(|c| c == only);
-            }
-            let wanted = |c: &str| mine.iter().any(|m| m == c);
+            let asked = |c: &str| channel_id.as_deref().is_none_or(|only| c == only);
+            // Buffer is asked only about a record there is. Another account's
+            // is not this one's post, and no post found for it is no reason
+            // to send the video again.
+            let mine = match ownerless.find(&sha, asked) {
+                Some(_) => channels_of_the_account(&client)?,
+                None => Vec::new(),
+            };
+            let wanted = |c: &str| asked(c) && mine.iter().any(|m| m == c);
             ownerless.find(&sha, wanted).map(|(_, record)| record)
         }
     };

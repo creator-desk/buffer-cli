@@ -1012,6 +1012,39 @@ fn another_accounts_record_is_not_this_ones_post() {
     assert_eq!(said.matches("history-broken.json").count(), 1, "{said}");
 }
 
+/// With the video in no ownerless history for the asked channel, Buffer is
+/// asked nothing and the answer is local, also when Buffer would refuse. Once
+/// there is a record, whose channel it is comes from Buffer.
+#[test]
+fn a_video_sent_to_another_channel_only_is_answered_without_buffer() {
+    let w = World::new();
+    let (video, _) = w.media();
+    write_history(
+        &w,
+        &w.history_file("work"),
+        &video,
+        "000000000000000000000a09",
+    );
+    std::fs::write(w.dir.join("bfr/history-broken.json"), "{nope").unwrap();
+    w.stub.set(|s| s.refused = Some("Account"));
+    let get = ["posts", "get", "--video", &video, "--channel", INSTAGRAM];
+    let before = w.stub.requests().len();
+    let out = w.bfr().args(get).assert().code(4);
+    let said = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert_eq!(said.matches("history-broken.json").count(), 1, "{said}");
+    assert_eq!(w.stub.requests().len(), before);
+
+    write_history(&w, "history-other.json", &video, "000000000000000000000a08");
+    let file = w.dir.join("bfr/history-other.json");
+    let mut v = w.history("history-other.json").unwrap();
+    v[0]["channel_id"] = INSTAGRAM.into();
+    std::fs::write(file, v.to_string()).unwrap();
+    let out = w.bfr().args(get).assert().failure();
+    assert_ne!(out.get_output().status.code(), Some(4));
+    w.stub.set(|s| s.refused = None);
+    assert_eq!(w.json(&get)["id"], POST);
+}
+
 /// `history.json` while no profile has adopted it counts the same, and a
 /// damaged profile hides neither it nor the result of `profiles add`.
 #[test]

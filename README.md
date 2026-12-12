@@ -153,7 +153,7 @@ for a minute or less is waited out; a longer one exits 5 with reason
 | Code | Meaning |
 |---|---|
 | 0 | done |
-| 2 | refused input: a bad argument, a missing or unknown `--profile`, a video already sent to that channel (`reason`: `already_posted`), or Buffer refusing the post (`InvalidInputError`) |
+| 2 | refused input: a bad argument, a missing or unknown `--profile`, a video already sent to that channel (`reason`: `already_posted`), no organization chosen (`no_organization`), `BFR_API_KEY` set in the environment (`env_key_set`), or Buffer refusing the post (`InvalidInputError`) |
 | 3 | no key, or a key Buffer refuses or that lacks a scope |
 | 4 | not found |
 | 5 | Buffer failed or is rate limited (`reason`: `rate_limited`, `limit_reached`, `outcome_unknown`), or another run held the config's lock for 10 seconds or the key lock for longer than the command waits: run it again (after `auth logout` or `profiles remove` the key may already be gone) |

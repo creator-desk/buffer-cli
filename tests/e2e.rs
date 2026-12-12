@@ -288,7 +288,12 @@ fn two_organizations_leave_the_choice_to_the_owner() {
     .unwrap();
     assert!(v["organization"].is_null());
     assert_eq!(v["organizations"].as_array().unwrap().len(), 2);
+    // As the scheduler calls it, too.
+    let posts = ["posts", "list", "--channel", "tiktok", "--status", "sent"];
+    let e = w.fails(&posts, 2);
+    assert_eq!(e["error"]["reason"], "no_organization", "{e}");
     let e = w.fails(&["channels", "list"], 2);
+    assert_eq!(e["error"]["reason"], "no_organization", "{e}");
     assert!(e["error"]["message"]
         .as_str()
         .unwrap()

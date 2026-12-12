@@ -970,6 +970,48 @@ fn a_lost_configs_history_refuses_a_repeat_and_is_recovered() {
     w.fails(&["posts", "recover", &earlier], 4);
 }
 
+/// The same video went out for two accounts whose histories no profile has.
+/// `posts get --video` answers with this account's post, also when the other
+/// record is newer, and never advises to send it again for the other one.
+#[test]
+fn another_accounts_record_is_not_this_ones_post() {
+    const OTHER: &str = "000000000000000000000c99";
+    let w = World::new();
+    let (video, _) = w.media();
+    let foreign = |post: Option<&str>| {
+        write_history(&w, "history-other.json", &video, "000000000000000000000a08");
+        let file = w.dir.join("bfr/history-other.json");
+        let mut v = w.history("history-other.json").unwrap();
+        v[0]["channel_id"] = OTHER.into();
+        v[0]["created_at"] = "2026-12-11T15:00:00Z".into();
+        v[0]["post_id"] = post.into();
+        std::fs::write(file, v.to_string()).unwrap();
+    };
+    let get = ["posts", "get", "--video", &video];
+    let on = |c: &'static str| ["posts", "get", "--video", &video, "--channel", c];
+    for post in [Some("000000000000000000000d99"), None] {
+        foreign(post);
+        let _ = std::fs::remove_file(w.dir.join("bfr/history-mine.json"));
+        for args in [&get[..], &on("tiktok"), &on(OTHER)] {
+            let e = w.fails(args, 4);
+            assert!(e["error"]["remedy"].is_null(), "{e}");
+            assert!(!e.to_string().contains("--again"), "{e}");
+        }
+        write_history(&w, "history-mine.json", &video, "000000000000000000000a09");
+        for args in [&get[..], &on("tiktok"), &on(TIKTOK)] {
+            assert_eq!(w.json(args)["id"], POST, "{args:?}");
+        }
+        w.fails(&on(OTHER), 4);
+    }
+
+    // "Not to that channel" names the history that does not read, once.
+    std::fs::remove_file(w.dir.join("bfr/history-mine.json")).unwrap();
+    std::fs::write(w.dir.join("bfr/history-broken.json"), "{nope").unwrap();
+    let out = w.bfr().args(on("tiktok")).assert().code(4);
+    let said = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert_eq!(said.matches("history-broken.json").count(), 1, "{said}");
+}
+
 /// `history.json` while no profile has adopted it counts the same, and a
 /// damaged profile hides neither it nor the result of `profiles add`.
 #[test]

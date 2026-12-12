@@ -68,7 +68,7 @@ was sent.
 - `posts create` refuses (exit 2) a video that a history no profile has says
   went to the same channel: one a lost config left, or `history.json` while no
   profile has adopted it. `--again` posts it. `posts get --video` finds such a
-  post.
+  post when its channel is one of the key's account.
 - The refusal of a video already sent, by the profile's own history or by one
   no profile has, carries the reason `already_posted`.
 - `posts recover <STORAGE_NAME|FILE>` (`post-history-recovered/v1`) adds the
@@ -202,9 +202,9 @@ rollback, and never a config with `profiles`, which 0.1.x did not write. The `mv
 as such, so do not run `profiles adopt` again. Each finds its own key and
 post history, and the adopted one has what 0.1.x posted meanwhile.
 
-Without `config.json.profiles` the profiles' histories belong to no profile,
-and a profile added again could post a video twice. Do not add them and go
-on: follow "A lost config" in the README first.
+Without `config.json.profiles` the profiles' histories belong to no profile.
+`posts create` still refuses what they hold, unless `--again`. To give each
+profile its history back, follow "A lost config" in the README.
 
 Then, before anything else and with `BFR_ORG` unset, run `bfr --profile <NAME>
 auth status --check` for the adopted profile. Its key is the one 0.1.x stored last, and its settings

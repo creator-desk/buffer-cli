@@ -119,8 +119,9 @@ service: one request up to 100 MB, 48 MB parts above, 1 GB at most.
 `posts create` asks before posting; `--force` skips that, and without a
 terminal it is required. `--dry-run` resolves the channel and checks
 everything without uploading. The same file to the same channel is refused
-the second time unless `--again`, from this machine's history of that
-profile.
+the second time (reason `already_posted`) unless `--again`, from this
+machine's history of that profile, or from a history that no profile has
+(see "A lost config").
 
 TikTok options: `--ai-generated`, `--your-brand`, `--branded-content`,
 `--thumbnail-ms`.

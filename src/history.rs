@@ -179,22 +179,32 @@ impl Ownerless {
         })
     }
 
-    /// The newest record of this file's contents, on `channel` when given,
-    /// and the history it is in. A history that does not read is added to
-    /// the problems, and the others are still looked at.
-    pub fn find(&mut self, sha256: &str, channel: Option<&str>) -> Option<(String, Record)> {
+    /// The newest record of this file's contents on a channel `wanted` takes,
+    /// and the history it is in. These histories can be another account's, so
+    /// the caller says which channels count. One that does not read is added
+    /// to the problems, once, and the others are still looked at.
+    pub fn find(
+        &mut self,
+        sha256: &str,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Option<(String, Record)> {
         let mut newest: Option<(String, Record)> = None;
         for h in &self.histories {
-            match h.find(sha256, channel) {
-                Ok(Some(r))
-                    if newest
-                        .as_ref()
-                        .is_none_or(|(_, n)| n.created_at < r.created_at) =>
-                {
-                    newest = Some((h.file(), r))
+            let records = match h.records() {
+                Ok(records) => records,
+                Err(e) => {
+                    let problem = e.message().to_string();
+                    if !self.problems.contains(&problem) {
+                        self.problems.push(problem);
+                    }
+                    continue;
                 }
-                Ok(_) => {}
-                Err(e) => self.problems.push(e.message().to_string()),
+            };
+            for r in records.into_iter().rev() {
+                let newer = (newest.as_ref()).is_none_or(|(_, n)| n.created_at < r.created_at);
+                if r.sha256 == sha256 && newer && wanted(&r.channel_id) {
+                    newest = Some((h.file(), r));
+                }
             }
         }
         newest
@@ -386,10 +396,11 @@ mod tests {
         assert!(found.named("old").is_some() && found.named("history.json").is_some());
         assert!(found.named("home").is_none());
         assert_eq!(found.problems.len(), 1, "{:?}", found.problems);
-        let (file, _) = found.find("00ff", Some("c1")).unwrap();
+        let (file, _) = found.find("00ff", |c| c == "c1").unwrap();
         assert_eq!(file, "history-old.json");
         assert_eq!(found.problems.len(), 2, "{:?}", found.problems);
-        assert!(found.find("00ff", Some("c2")).is_none());
+        assert!(found.find("00ff", |c| c == "c2").is_none());
+        assert_eq!(found.problems.len(), 2, "each said once");
     }
 
     #[test]

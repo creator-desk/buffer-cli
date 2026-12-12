@@ -24,7 +24,7 @@ behalf.
 | `src/commands/account.rs` | `account`, `limits` |
 | `src/commands/channels.rs` | `channels list\|get` |
 | `src/commands/media.rs` | `media upload\|get` |
-| `src/commands/posts.rs` | `posts create\|get\|list\|delete`, the duplicate guard and the recovery of an unconfirmed create |
+| `src/commands/posts.rs` | `posts create\|get\|list\|recover\|delete`, the duplicate guard, the recovery of an unconfirmed create, and taking over a history no profile has |
 | `src/commands/api.rs` | The GraphQL passthrough; a mutation asks first |
 | `src/buffer.rs` | Every GraphQL operation, the channel's publishing rules, and the DTOs |
 | `src/client.rs` | The key header, https only, retries, `RateLimit` headers, Buffer's errors to exit codes |

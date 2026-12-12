@@ -302,7 +302,7 @@ fn refuse_repeat(
         return Err(sent_before(&r, video, None));
     }
     let mut ownerless = history::ownerless(&ctx.store_cfg.path()?, &cfg.profiles);
-    match ownerless.find(sha256, Some(channel_id)) {
+    match ownerless.find(sha256, |c| c == channel_id) {
         Some((file, r)) => Err(sent_before(&r, video, Some(&file))),
         None => Ok(ownerless.problems),
     }
@@ -470,7 +470,7 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
     // With no record of its own, the histories no profile has: `posts create`
     // refuses what they hold, so this finds it.
     let mut ownerless = history::ownerless(&ctx.store_cfg.path()?, &cfg.profiles);
-    if history.find(&sha, None)?.is_none() && ownerless.find(&sha, None).is_none() {
+    if history.find(&sha, None)?.is_none() && ownerless.find(&sha, |_| true).is_none() {
         say_unread(&ownerless.problems);
         return Err(CliError::NotFound(format!(
             "{} was never sent from this machine",
@@ -494,14 +494,26 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
     };
     let found = match history.find(&sha, channel_id.as_deref())? {
         Some(record) => Some(record),
-        None => ownerless
-            .find(&sha, channel_id.as_deref())
-            .map(|(_, record)| record),
+        None => {
+            // Another account's record is not this one's post, and no post
+            // found for it is no reason to send the video again.
+            let mut mine = channels_of_the_account(&client)?;
+            if let Some(only) = &channel_id {
+                mine.retain(|c| c == only);
+            }
+            let wanted = |c: &str| mine.iter().any(|m| m == c);
+            ownerless.find(&sha, wanted).map(|(_, record)| record)
+        }
     };
     let Some(mut record) = found else {
+        say_unread(&ownerless.problems);
         return Err(CliError::NotFound(format!(
-            "{} was never sent to that channel from this machine",
-            video.display()
+            "{} was never sent to {} from this machine",
+            video.display(),
+            match &a.channel {
+                Some(_) => "that channel",
+                None => "a channel of this account",
+            }
         )));
     };
     if let Some(id) = &record.post_id {
@@ -533,6 +545,22 @@ fn get(ctx: &Ctx, a: &GetArgs) -> Result<(), CliError> {
             crate::bfr()
         ))),
     }
+}
+
+/// The ids of every channel the key reaches, in all its organizations.
+fn channels_of_the_account<T: Transport>(client: &Client<'_, T>) -> Result<Vec<String>, CliError> {
+    let account = buffer::account(client)?;
+    let mut ids = Vec::new();
+    for org in buffer::organizations(&account) {
+        let channels = buffer::channels(client, org["id"].as_str().unwrap_or_default())?;
+        ids.extend(
+            channels
+                .iter()
+                .filter_map(|c| c["id"].as_str())
+                .map(str::to_string),
+        );
+    }
+    Ok(ids)
 }
 
 fn not_found_post(id: &str) -> impl Fn(CliError) -> CliError + '_ {

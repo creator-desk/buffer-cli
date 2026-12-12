@@ -64,9 +64,11 @@ was sent.
   `auth set-credential` report `profile`. `auth logout` reports `profile`
   and `vault_kept`: whether the vault's key was left in place, which it
   always is without `--forget`.
-- `auth status --check` says when the key does not reach the profile's
-  organization: `organization_reached` in the JSON, a `Mismatch` line in the
-  text.
+- `auth status --check` says when the key does not reach the organization
+  the run acts in: `organization_reached` in the JSON, a `Mismatch` line in
+  the text. `organization_source` is `profile` for the profile's setting and
+  `override` for `--org` or `BFR_ORG`, and the line gives the remedy for that
+  source.
 - Messages that name a command include the run's profile.
 
 ### Changed
@@ -131,7 +133,8 @@ To go back:
    rollback, move it away first. With no `config.json.pre-profiles`, 0.1.x
    had no organization set or its account was forgotten, and it starts with
    no settings.
-3. Before anything else, run `bfr auth status --check --json`, and check that
+3. Before anything else, with `BFR_ORG` unset, as it hides the config's
+   organization, run `bfr auth status --check --json`, and check that
    `organizations` (what the key reaches) lists `account` (what the config
    names). 0.1.x uses the vault entry `api-key` and `history.json`, which the
    adopted profile shares, so it finds the key that profile stored last, and
@@ -167,8 +170,8 @@ rollback, and never a config with `profiles`, which 0.1.x did not write. The `mv
 as such, so do not run `profiles adopt` again. Each finds its own key and
 post history, and the adopted one has what 0.1.x posted meanwhile.
 
-Then, before anything else, run `bfr --profile <NAME> auth status --check` for
-the adopted profile. Its key is the one 0.1.x stored last, and its settings
+Then, before anything else and with `BFR_ORG` unset, run `bfr --profile <NAME>
+auth status --check` for the adopted profile. Its key is the one 0.1.x stored last, and its settings
 are from before the rollback, so they can belong to two accounts. On a
 `Mismatch` line, or with no key stored, run `bfr --profile <NAME> auth login
 --overwrite`. An organization set on 0.1.x by `auth login`, `config set` or

@@ -185,6 +185,10 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
     st.account = ctx.chosen_org(&cfg)?;
     let mut v = st.to_json();
     v["profile"] = ctx.profile()?.as_str().into();
+    if v["account"].is_string() {
+        let source = ctx.org.as_ref().map_or("profile", |_| "override");
+        v["organization_source"] = source.into();
+    }
     if stored {
         v["key_source"] = "keychain".into();
     }
@@ -236,7 +240,12 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
                 }
             );
         }
-        if v["organization_reached"] == false {
+        if v["organization_reached"] == false && v["organization_source"] == "override" {
+            println!(
+                "Mismatch:      the key does not reach that organization, which came from \
+                 --org or BFR_ORG, not from the profile. Change or unset it."
+            );
+        } else if v["organization_reached"] == false {
             let bfr = crate::bfr();
             println!(
                 "Mismatch:      the key does not reach that organization. Sign in to its \

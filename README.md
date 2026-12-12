@@ -63,7 +63,9 @@ supplies it: `BFR_API_KEY`, read before profiles, is now refused by name
 When the key reaches one organization, login remembers it in the profile;
 otherwise `bfr --profile <NAME> config set organization <ID>`. `--org <ID>`
 (or `BFR_ORG`) picks another organization of the profile's account for one
-run; it never picks a profile.
+run; it never picks a profile. `bfr --profile <NAME> auth status --check`
+says when the key does not reach the organization, and whether that came from
+the profile or from `--org`/`BFR_ORG`.
 
 ## Post a video
 

@@ -161,6 +161,7 @@ fn a_check_says_when_the_key_does_not_reach_the_organization() {
     assert_eq!(status["account"], other);
     assert_eq!(status["organizations"], serde_json::json!([ORG]));
     assert_eq!(status["organization_reached"], false);
+    assert_eq!(status["organization_source"], "profile");
     let text = check();
     assert!(text.contains("Mismatch"), "{text}");
     assert!(
@@ -173,6 +174,48 @@ fn a_check_says_when_the_key_does_not_reach_the_organization() {
         .assert()
         .success();
     assert!(!check().contains("Mismatch"));
+}
+
+/// The organization came from `--org` or `BFR_ORG`: replacing the key or the
+/// setting would not help, so neither is named.
+#[test]
+fn a_check_of_an_organization_given_for_the_run_names_the_override() {
+    let w = World::new();
+    let other = "000000000000000000000b09";
+    let check = |flag: &[&str], env: Option<&str>| {
+        let run = |json: &[&str]| {
+            let mut cmd = w.bfr();
+            cmd.args(["auth", "status", "--check"])
+                .args(flag)
+                .args(json);
+            if let Some(org) = env {
+                cmd.env("BFR_ORG", org);
+            }
+            let out = cmd.assert().success();
+            String::from_utf8_lossy(&out.get_output().stdout).to_string()
+        };
+        let v: Value = serde_json::from_str(&run(&["--json"])).unwrap();
+        (run(&[]), v)
+    };
+    for (flag, env) in [(&["--org", other][..], None), (&[][..], Some(other))] {
+        let (text, v) = check(flag, env);
+        assert_eq!(v["account"], other);
+        assert_eq!(v["organization_reached"], false);
+        assert_eq!(v["organization_source"], "override");
+        let line = text.lines().find(|l| l.starts_with("Mismatch")).unwrap();
+        assert!(line.contains("--org or BFR_ORG"), "{line}");
+        assert!(line.contains("Change or unset it"), "{line}");
+        assert!(!line.contains("auth login"), "{line}");
+        assert!(!line.contains("config set"), "{line}");
+    }
+    // One the key reaches is no mismatch, and without one the profile's
+    // setting is checked.
+    let (text, v) = check(&["--org", ORG], None);
+    assert!(!text.contains("Mismatch"), "{text}");
+    assert_eq!(v["organization_source"], "override");
+    let (_, v) = check(&[], None);
+    assert_eq!(v["organization_source"], "profile");
+    assert_eq!(v["organization_reached"], true);
 }
 
 #[test]

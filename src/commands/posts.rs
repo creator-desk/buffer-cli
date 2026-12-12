@@ -365,21 +365,32 @@ fn sent_before(r: &Record, video: &Path, lost: Option<&str>) -> CliError {
 /// `bfr posts recover`: the records of a history no profile has, added to
 /// this profile's. In one step under the config's lock, like every other
 /// history write.
+///
+/// Only records of the key's own channels: the file can be another account's,
+/// and its posts would be taken for this one's.
 fn recover(ctx: &Ctx, from: &str) -> Result<(), CliError> {
     let path = ctx.store_cfg.path()?;
-    let (name, file, added, records) = config::update(&ctx.store_cfg, |cfg| {
-        let name = ctx.still_here(cfg)?;
+    let find = |cfg: &Config| {
         let ownerless = history::ownerless(&path, &cfg.profiles);
-        let Some(lost) = ownerless.named(from) else {
-            say_unread(&ownerless.problems);
-            return Err(CliError::NotFound(format!(
-                "there is no post history `{from}` that no profile has"
-            ))
-            .with_remedy(format!("`{} profiles leftovers` lists them", crate::BIN)));
-        };
+        match ownerless.named(from) {
+            Some(lost) => Ok(History::beside(&path, &lost.file())),
+            None => {
+                say_unread(&ownerless.problems);
+                Err(CliError::NotFound(format!(
+                    "there is no post history `{from}` that no profile has"
+                ))
+                .with_remedy(format!("`{} profiles leftovers` lists them", crate::BIN)))
+            }
+        }
+    };
+    find(&ctx.config()?)?;
+    let mine = channels_of_the_account(&ctx.client(&ctx.transport()?)?)?;
+    let (name, file, (added, left), records) = config::update(&ctx.store_cfg, |cfg| {
+        let name = ctx.still_here(cfg)?;
+        let lost = find(cfg)?;
         let own = history(ctx)?;
-        let added = own.take_over(lost)?;
-        Ok((name, lost.file(), added, own.records()?.len()))
+        let took = own.take_over(&lost, |c| mine.iter().any(|m| m == c))?;
+        Ok((name, lost.file(), took, own.records()?.len()))
     })?;
     output::emit(
         ctx.json(),
@@ -388,13 +399,20 @@ fn recover(ctx: &Ctx, from: &str) -> Result<(), CliError> {
             "profile": name.as_str(),
             "file": file,
             "added": added,
+            "other_channel_records": left,
             "records": records,
         }),
         |_| {
             println!(
                 "Took {added} record(s) from {file} into the post history of `{name}`, which \
                  now has {records}. {file} stays as it was."
-            )
+            );
+            if left > 0 {
+                println!(
+                    "{left} record(s) are of channels this key does not reach and were left \
+                     there. Do not remove {file} while another profile needs them."
+                );
+            }
         },
     );
     Ok(())

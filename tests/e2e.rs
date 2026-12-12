@@ -288,7 +288,12 @@ fn two_organizations_leave_the_choice_to_the_owner() {
     .unwrap();
     assert!(v["organization"].is_null());
     assert_eq!(v["organizations"].as_array().unwrap().len(), 2);
+    // As the scheduler calls it, too.
+    let posts = ["posts", "list", "--channel", "tiktok", "--status", "sent"];
+    let e = w.fails(&posts, 2);
+    assert_eq!(e["error"]["reason"], "no_organization", "{e}");
     let e = w.fails(&["channels", "list"], 2);
+    assert_eq!(e["error"]["reason"], "no_organization", "{e}");
     assert!(e["error"]["message"]
         .as_str()
         .unwrap()
@@ -955,6 +960,18 @@ fn a_lost_configs_history_refuses_a_repeat_and_is_recovered() {
     assert_eq!((&v["added"], &v["records"]), (&1.into(), &2.into()), "{v}");
     assert_eq!(w.json(&["posts", "recover", &earlier])["added"], 0);
 
+    // Another account's history, picked by mistake, gives it nothing.
+    write_history(&w, "history-other.json", &video, "000000000000000000000a08");
+    let file = w.dir.join("bfr/history-other.json");
+    let mut v = w.history("history-other.json").unwrap();
+    v[0]["channel_id"] = "000000000000000000000c99".into();
+    std::fs::write(&file, v.to_string()).unwrap();
+    let v = w.json(&["posts", "recover", "history-other.json"]);
+    assert_eq!(v["added"], 0);
+    assert_eq!(v["other_channel_records"], 1);
+    assert_eq!(v["records"], 2);
+    std::fs::remove_file(&file).unwrap();
+
     // With the leftover gone, the profile's own history knows both.
     w.bare()
         .args(["profiles", "leftovers", "--remove", &earlier, "--force"])
@@ -1321,6 +1338,25 @@ fn the_adopted_profile_keeps_the_earlier_history_for_its_duplicate_guard() {
     // ...and the post is found by its file.
     let got = w.json(&["posts", "get", "--video", &video]);
     assert_eq!(got["id"], POST);
+    assert_eq!(w.history_files(), ["history.json"]);
+}
+
+/// The README's "A lost config" for the profile that had adopted the sign-in
+/// from before profiles: `adopt` gives it its key and history back.
+#[test]
+fn a_lost_config_gives_the_adopted_key_and_history_back_with_adopt() {
+    let (w, video, caption) = world_of_0_1(true);
+    let adopt = || {
+        w.bare()
+            .args(["profiles", "adopt", "work"])
+            .assert()
+            .success();
+    };
+    adopt();
+    std::fs::remove_file(w.dir.join("bfr/config.json")).unwrap();
+    adopt();
+    w.refuses_a_repeat(&video, &caption);
+    assert_eq!(w.json(&["posts", "get", "--video", &video])["id"], POST);
     assert_eq!(w.history_files(), ["history.json"]);
 }
 

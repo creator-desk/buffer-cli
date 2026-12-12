@@ -79,13 +79,22 @@ impl History {
         self.write(&all)
     }
 
-    /// Take over the records of `other`, which keeps them: each upload once,
-    /// the confirmed record of two, oldest first. Returns how many records
-    /// are new here or were confirmed by it; running it again changes nothing.
-    pub fn take_over(&self, other: &History) -> Result<usize, CliError> {
+    /// Take over the records of `other`, which keeps them, of the channels
+    /// `wanted` takes: each upload once, the confirmed record of two, oldest
+    /// first. Returns how many records are new here or were confirmed by it,
+    /// and how many it left; running it again changes nothing.
+    pub fn take_over(
+        &self,
+        other: &History,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Result<(usize, usize), CliError> {
         let mut all = self.records()?;
-        let mut taken = 0;
+        let (mut taken, mut left) = (0, 0);
         for theirs in other.records()? {
+            if !wanted(&theirs.channel_id) {
+                left += 1;
+                continue;
+            }
             match all.iter_mut().find(|r| r.asset_id == theirs.asset_id) {
                 Some(ours) if ours.post_id.is_none() && theirs.post_id.is_some() => *ours = theirs,
                 Some(_) => continue,
@@ -98,7 +107,7 @@ impl History {
             all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
             self.write(&all)?;
         }
-        Ok(taken)
+        Ok((taken, left))
     }
 
     fn write(&self, records: &[Record]) -> Result<(), CliError> {
@@ -356,7 +365,9 @@ mod tests {
             .unwrap();
         new.put(&record("a2", None, "2026-12-02T00:00:00Z"))
             .unwrap();
-        assert_eq!(new.take_over(&old).unwrap(), 2);
+        // Nothing of a channel that is not asked for.
+        assert_eq!(new.take_over(&old, |_| false).unwrap(), (0, 2));
+        assert_eq!(new.take_over(&old, |_| true).unwrap(), (2, 0));
         let posts = |h: &History| -> Vec<Option<String>> {
             h.records()
                 .unwrap()
@@ -366,7 +377,7 @@ mod tests {
         };
         let want = ["p1", "p2", "p3"].map(|p| Some(p.to_string()));
         assert_eq!(posts(&new), want);
-        assert_eq!(new.take_over(&old).unwrap(), 0);
+        assert_eq!(new.take_over(&old, |_| true).unwrap(), (0, 0));
         assert_eq!(posts(&new), want);
         assert_eq!(posts(&old).len(), 2);
     }

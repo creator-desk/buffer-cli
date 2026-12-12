@@ -61,6 +61,9 @@ pub fn entry(profile: &StoredProfile) -> Result<String, CliError> {
     }
 }
 
+/// The reason of [`refuse_env_key`]: not a refused profile.
+pub const ENV_KEY_SET: Reason = Reason::Provider("env_key_set");
+
 /// `BFR_API_KEY` set is an error naming it, so a script that relied on it
 /// learns why its key is not used, rather than running as the named
 /// profile's stored key without noticing.
@@ -73,6 +76,7 @@ pub fn refuse_env_key() -> Result<(), CliError> {
             "{KEY_ENV} is no longer read: a key from the environment would choose the account \
              whatever --profile says"
         ))
+        .because(ENV_KEY_SET)
         .with_remedy(format!(
             "store it under the profile with `{} auth login --from-env {KEY_ENV}`, then unset \
              {KEY_ENV}",

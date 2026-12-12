@@ -2,7 +2,7 @@
 //! their answers. `docs/api.md` records the shapes and the traps.
 
 use pk_cli_core::transport::Transport;
-use pk_cli_core::CliError;
+use pk_cli_core::{CliError, Reason};
 use serde_json::{json, Value};
 
 use crate::client::{mutation_error, Client};
@@ -232,11 +232,17 @@ pub fn resolve_channel<T: Transport>(
     })
 }
 
+/// The reason of [`no_organization`]: its remedy names a command with
+/// `--profile`, and the profile is not what is wrong.
+pub const NO_ORGANIZATION: Reason = Reason::Provider("no_organization");
+
 pub fn no_organization() -> CliError {
     let bfr = crate::bfr();
-    CliError::Usage("no Buffer organization is chosen".into()).with_remedy(format!(
-        "`{bfr} account` lists them; `{bfr} config set organization <ID>`, or --org <ID>"
-    ))
+    CliError::Usage("no Buffer organization is chosen".into())
+        .because(NO_ORGANIZATION)
+        .with_remedy(format!(
+            "`{bfr} account` lists them; `{bfr} config set organization <ID>`, or --org <ID>"
+        ))
 }
 
 pub fn post<T: Transport>(c: &Client<'_, T>, id: &str) -> Result<Value, CliError> {

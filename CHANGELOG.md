@@ -70,9 +70,12 @@ was sent.
   profile has adopted it. `--again` posts it. `posts get --video` finds such a
   post when its channel is one of the key's account.
 - The refusal of a video already sent, by the profile's own history or by one
-  no profile has, carries the reason `already_posted`.
+  no profile has, carries the reason `already_posted`. With no organization
+  chosen it is `no_organization`, and with `BFR_API_KEY` set `env_key_set`.
+  All exit 2.
 - `posts recover <STORAGE_NAME|FILE>` (`post-history-recovered/v1`) adds the
-  records of such a history to the profile's. `profiles add` names it on
+  records of such a history to the profile's, only those of channels its key
+  reaches (`other_channel_records` counts the others). `profiles add` names it on
   stderr. See "A lost config" in the README.
 - A profile or history that does not read is named on stderr, and the other
   histories are still looked at.

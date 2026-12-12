@@ -805,6 +805,7 @@ fn bfr_api_key_is_refused_by_name_where_a_key_is_read() {
                 .contains("bfr --profile work auth login --from-env BFR_API_KEY"),
             "{e}"
         );
+        assert_eq!(e["error"]["reason"], "env_key_set", "{e}");
     }
     // The remedy itself works: login reads the variable it is told to.
     let fresh = tmp();

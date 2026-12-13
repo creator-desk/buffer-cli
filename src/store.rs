@@ -20,17 +20,21 @@
 //! whatever `--profile` says. `BFR_API_KEY`, which did before profiles, is
 //! refused by name ([`refuse_env_key`]).
 //!
-//! [`KEYCHAIN_SERVICE_ENV`] is for the tests and the smoke run: while it is
-//! set, the vault is under `$XDG_CONFIG_HOME/bfr/vault`, which must then be
-//! set, and its key is a file beside it ([`TestFileKeys`]), not a keychain
-//! item. No test reads or writes the keychain.
+//! [`KEYCHAIN_SERVICE_ENV`] is for the tests and the smoke run, in a build with the
+//! feature `test-keys` alone; a plain build has none of it. While it is set, the
+//! vault is under `$XDG_CONFIG_HOME/bfr/vault`, which must then be set, and its key
+//! is a file beside it ([`TestFileKeys`]), not a keychain item. No test reads or
+//! writes the keychain.
 
+#[cfg(any(test, feature = "test-keys"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use pk_cli_auth::profile::Slot;
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_auth::vault::{self, KeyStore, Vault};
+#[cfg(any(test, feature = "test-keys"))]
+use pk_cli_auth::vault::KeyStore;
+use pk_cli_auth::vault::{self, Vault};
 use pk_cli_config::profile::StoredProfile;
 use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::Secret;
@@ -97,6 +101,7 @@ impl Store {
     /// The store every command uses: the vault of `piekstra.bfr`, or with
     /// [`KEYCHAIN_SERVICE_ENV`] a test's.
     pub fn open() -> Result<Store, CliError> {
+        #[cfg(feature = "test-keys")]
         if hermetic() {
             return Ok(Store::test_at(test_vault_dir()?));
         }
@@ -109,6 +114,7 @@ impl Store {
     /// The hermetic store a test or the smoke run gets: the vault in
     /// `vault_dir`, its key a file in `test-keys` beside it. Public so the
     /// integration tests can lay out the state an older bfr left.
+    #[cfg(any(test, feature = "test-keys"))]
     pub fn test_at(vault_dir: PathBuf) -> Store {
         Store::with_vault(Vault::new(
             TestFileKeys {
@@ -210,16 +216,19 @@ impl Store {
 /// alone ([`KEYCHAIN_SERVICE_ENV`]): each `bfr` a test runs is a new process
 /// on a freshly built binary, which a keychain item would make ask for
 /// approval.
+#[cfg(any(test, feature = "test-keys"))]
 struct TestFileKeys {
     dir: PathBuf,
 }
 
+#[cfg(any(test, feature = "test-keys"))]
 impl TestFileKeys {
     fn path(&self, account: &str) -> PathBuf {
         self.dir.join(account.replace(['/', '\\'], "_"))
     }
 }
 
+#[cfg(any(test, feature = "test-keys"))]
 impl KeyStore for TestFileKeys {
     fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
         match std::fs::read_to_string(self.path(account)) {
@@ -252,14 +261,22 @@ impl KeyStore for TestFileKeys {
 /// Whether [`KEYCHAIN_SERVICE_ENV`] points the store elsewhere: a test or the
 /// smoke run. A value that is not UTF-8 still counts as set, so it never
 /// falls back to the real service; a blank one names no service.
+#[cfg(feature = "test-keys")]
 pub fn hermetic() -> bool {
     std::env::var_os(KEYCHAIN_SERVICE_ENV)
         .map(|v| v.to_string_lossy().trim().to_string())
         .is_some_and(|v| !v.is_empty())
 }
 
+/// A build without the feature `test-keys` is never a test's.
+#[cfg(not(feature = "test-keys"))]
+pub fn hermetic() -> bool {
+    false
+}
+
 /// A test's vault: under `$XDG_CONFIG_HOME/bfr`, which must be set, so a
 /// test never opens the owner's `~/.config/bfr/vault`.
+#[cfg(feature = "test-keys")]
 fn test_vault_dir() -> Result<PathBuf, CliError> {
     match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         Some(base) => Ok(PathBuf::from(base).join(BIN).join("vault")),

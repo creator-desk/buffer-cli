@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+- The tests' key store, a file, and their test host (`BFR_KEYCHAIN_SERVICE`,
+  `BFR_TEST_ROOT`) are in a build with the cargo feature `test-keys` alone. A
+  release build has neither, so no variable can move its vault or its host.
+  `make smoke` checks a plain build for them. Nothing bfr stores changes, and
+  0.2.0 reads it.
+
 ## 0.2.0
 
 Profiles: each Buffer account is a named profile, and `--profile <NAME>` is

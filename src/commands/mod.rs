@@ -29,8 +29,9 @@ use crate::store::{self, Store};
 use crate::{buffer, upload, BIN, REPO};
 
 /// Points the API and the upload service at another root, for the tests and
-/// the smoke run. Honored only with `BFR_KEYCHAIN_SERVICE` set, so it can
-/// never send the owner's real key elsewhere.
+/// the smoke run. Read only in a build with the feature `test-keys`, and there only
+/// with `BFR_KEYCHAIN_SERVICE` set; a release build has neither, so it can never send
+/// the owner's real key elsewhere.
 pub const TEST_ROOT_ENV: &str = "BFR_TEST_ROOT";
 
 /// Whether `command` touches a Buffer account or its key, and so needs
@@ -205,11 +206,18 @@ impl Ctx {
         Store::open()
     }
 
+    #[cfg(feature = "test-keys")]
     fn test_root(&self) -> Option<String> {
         std::env::var(TEST_ROOT_ENV)
             .ok()
             .filter(|r| !r.trim().is_empty() && store::hermetic())
             .map(|r| r.trim_end_matches('/').to_string())
+    }
+
+    /// A build without the feature `test-keys` has no test root.
+    #[cfg(not(feature = "test-keys"))]
+    fn test_root(&self) -> Option<String> {
+        None
     }
 
     /// Buffer's GraphQL endpoint, or the test root.

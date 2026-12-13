@@ -86,8 +86,10 @@ call it where the message is made, not before a long step.
 
 ## Tests are offline, always
 
-`cargo test` and `make verify` reach no Buffer host and no keychain.
-`BFR_KEYCHAIN_SERVICE` makes the vault a test one under
+`make test` and `make verify` reach no Buffer host and no keychain. The
+tests run with the cargo feature `test-keys` (`make test`, or `cargo test
+--features test-keys`); a build without it has none of what follows, and
+`make smoke` checks that. `BFR_KEYCHAIN_SERVICE` makes the vault a test one under
 `$XDG_CONFIG_HOME/bfr/vault` with its key in a file; `BFR_TEST_ROOT`
 (honored only with it) points the API and the upload service at the stub in
 `tests/support`, which answers each GraphQL operation by its name from

@@ -95,12 +95,17 @@ jobs:
           esac
           "$b" --version
           "$b" info > /dev/null
-          # A scratch config and keychain service, as `make smoke`: a release
-          # check never reads a real sign-in.
+          # The shipped binary has no tests' key store (the cargo feature
+          # `test-keys` is off), so this runs only what exits before any key
+          # is read: an account command without --profile is exit 2.
+          for v in BFR_KEYCHAIN_SERVICE BFR_TEST_ROOT; do
+            if grep -aq "$v" "$b"; then echo "::error::the shipped binary holds $v"; exit 1; fi
+          done
           XDG_CONFIG_HOME="$(mktemp -d)"
-          export XDG_CONFIG_HOME HOME="$XDG_CONFIG_HOME" BFR_KEYCHAIN_SERVICE=piekstra.bfr.release-check
-          "$b" profiles add check
-          "$b" --profile check auth status --json > /dev/null
+          HOME="$XDG_CONFIG_HOME/home"
+          export HOME XDG_CONFIG_HOME
+          set +e; "$b" auth status --json > /dev/null 2>&1; code=$?; set -e
+          test "$code" -eq 2
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-${{ runner.os }}

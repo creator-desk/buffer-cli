@@ -98,6 +98,9 @@ jobs:
           # The shipped binary has no tests' key store (the cargo feature
           # `test-keys` is off), so this runs only what exits before any key
           # is read: an account command without --profile is exit 2.
+          for v in BFR_KEYCHAIN_SERVICE BFR_TEST_ROOT; do
+            if grep -aq "$v" "$b"; then echo "::error::the shipped binary holds $v"; exit 1; fi
+          done
           XDG_CONFIG_HOME="$(mktemp -d)"
           HOME="$XDG_CONFIG_HOME/home"
           export HOME XDG_CONFIG_HOME

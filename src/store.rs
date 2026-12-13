@@ -21,9 +21,10 @@
 //! refused by name ([`refuse_env_key`]).
 //!
 //! [`KEYCHAIN_SERVICE_ENV`] is for the tests and the smoke run, in a build with the
-//! feature `test-keys` alone; a plain build has none of it. While it is set, the vault is under `$XDG_CONFIG_HOME/bfr/vault`, which must then be
-//! set, and its key is a file beside it ([`TestFileKeys`]), not a keychain
-//! item. No test reads or writes the keychain.
+//! feature `test-keys` alone; a plain build has none of it. While it is set, the
+//! vault is under `$XDG_CONFIG_HOME/bfr/vault`, which must then be set, and its key
+//! is a file beside it ([`TestFileKeys`]), not a keychain item. No test reads or
+//! writes the keychain.
 
 #[cfg(any(test, feature = "test-keys"))]
 use std::path::PathBuf;

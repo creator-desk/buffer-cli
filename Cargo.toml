@@ -1,7 +1,7 @@
 [package]
 name = "buffer-cli"
 description = "Unofficial CLI for Buffer's public GraphQL API: channels, media uploads, and posts Buffer publishes for you (TikTok included), as piekstra-family JSON. Not affiliated with Buffer."
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 # pk-cli-auth's vault lock uses File::try_lock (1.89).
 rust-version = "1.89"
@@ -33,6 +33,19 @@ clap_complete = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
+
+[features]
+# The tests' and the smoke run's key store, a file, and their test host
+# (BFR_KEYCHAIN_SERVICE, BFR_TEST_ROOT). Off in every build that ships.
+test-keys = []
+
+[[test]]
+name = "cli_surface"
+required-features = ["test-keys"]
+
+[[test]]
+name = "e2e"
+required-features = ["test-keys"]
 
 [dev-dependencies]
 assert_cmd = "2"

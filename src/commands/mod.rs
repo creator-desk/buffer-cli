@@ -205,11 +205,18 @@ impl Ctx {
         Store::open()
     }
 
+    #[cfg(feature = "test-keys")]
     fn test_root(&self) -> Option<String> {
         std::env::var(TEST_ROOT_ENV)
             .ok()
             .filter(|r| !r.trim().is_empty() && store::hermetic())
             .map(|r| r.trim_end_matches('/').to_string())
+    }
+
+    /// A build without the feature `test-keys` has no test root.
+    #[cfg(not(feature = "test-keys"))]
+    fn test_root(&self) -> Option<String> {
+        None
     }
 
     /// Buffer's GraphQL endpoint, or the test root.

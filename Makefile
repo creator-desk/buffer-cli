@@ -55,10 +55,12 @@ dev:
 SMOKE_DIR := target/smoke-config
 HERMETIC := env -u BFR_API_KEY -u BFR_ORG -u BFR_CONFIG BFR_KEYCHAIN_SERVICE=piekstra.bfr.hermetic-tests \
 	HOME=$(CURDIR)/$(SMOKE_DIR) XDG_CONFIG_HOME=$(CURDIR)/$(SMOKE_DIR) BFR_TEST_ROOT=http://127.0.0.1:9
+smoke: SIGN_TARGET = target/debug/$(BIN)
 smoke: build
 	@for v in BFR_KEYCHAIN_SERVICE BFR_TEST_ROOT; do \
 		! grep -aq $$v target/debug/$(BIN) || { echo "smoke: a plain build holds $$v"; exit 1; }; done
 	$(CARGO) build --features test-keys
+	@$(SIGN)
 	@./target/debug/$(BIN) --version >/dev/null
 	@./target/debug/$(BIN) info >/dev/null
 	@./target/debug/$(BIN) completions bash >/dev/null

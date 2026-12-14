@@ -155,7 +155,7 @@ fn info_is_cli_info_v1() {
     assert_eq!(v["schema"], "cli-info/v1");
     assert_eq!(v["name"], "bfr");
     assert_eq!(v["spec"], "piekstra-cli/1");
-    assert_eq!(v["repo"], "https://github.com/piekstra/buffer-cli");
+    assert_eq!(v["repo"], "https://github.com/creator-desk/buffer-cli");
     assert_eq!(v["auth"]["required"], true);
     let caps: Vec<&str> = v["capabilities"]
         .as_array()

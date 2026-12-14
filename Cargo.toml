@@ -6,7 +6,7 @@ edition = "2021"
 # pk-cli-auth's vault lock uses File::try_lock (1.89).
 rust-version = "1.89"
 license = "AGPL-3.0-only"
-repository = "https://github.com/piekstra/buffer-cli"
+repository = "https://github.com/creator-desk/buffer-cli"
 authors = ["piekstra"]
 keywords = ["buffer", "social", "tiktok", "scheduling", "cli"]
 categories = ["command-line-utilities"]

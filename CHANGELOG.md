@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The repository is now `creator-desk/buffer-cli`: `self-update` reads its releases there, and the
+  other links to it name it. GitHub redirects the old name.
+
 ## 0.2.1
 
 - The tests' key store, a file, and their test host (`BFR_KEYCHAIN_SERVICE`,

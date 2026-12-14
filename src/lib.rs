@@ -18,7 +18,7 @@ pub mod time;
 pub mod upload;
 
 pub const BIN: &str = "bfr";
-pub const REPO: &str = "piekstra/buffer-cli";
+pub const REPO: &str = "creator-desk/buffer-cli";
 
 /// The config this run uses and the profile it acts on.
 static PROFILE: std::sync::OnceLock<(PathBuf, StoredProfile)> = std::sync::OnceLock::new();

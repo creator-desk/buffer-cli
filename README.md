@@ -96,7 +96,7 @@ scopes `account:read`, `posts:read`, `posts:write`, `assets:read` and
 bfr profiles add work
 pbpaste | bfr --profile work auth login --stdin   # checks the key with Buffer, then stores it
 bfr --profile work auth status                    # reads no keychain item
-bfr --profile work auth key                       # the first call after an install, at the screen
+bfr --profile work auth key                       # the first call after an install; answer its dialog with Always Allow
 ```
 
 The key is never taken on the command line, and no environment variable
